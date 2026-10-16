@@ -218,3 +218,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ===== iOS (ios/GlassFrameApp) =====
+# XcodeGen이 생성하는 파일 (project.yml에서 다시 만들 수 있음)
+*.xcodeproj/
+# Xcode 빌드 결과물 / 사용자 설정
+DerivedData/
+xcuserdata/
+.swiftpm/
+*.ipa
+.DS_Store

@@ -1,0 +1,269 @@
+//
+// GlassesStreamManager.swift
+//
+// [2단계] 안경과 세션을 열고  →  [3단계] 카메라 스트림을 켜서 프레임을 받는다.
+//
+//   DeviceSession : 안경과의 "연결". 먼저 시작해서 .started 상태가 돼야 카메라를 붙일 수 있다.
+//   Camera/Stream : 세션에 붙이는 카메라 기능. stream.start() 하면 프레임이 계속 들어온다.
+//   VideoFrame    : 프레임 한 장. makeUIImage()로 이미지로 바꿀 수 있다.
+//
+// 프레임은 SDK 내부 스레드(메인 스레드 아님)에서 들어온다.
+// 연산은 FrameProcessor에서 그 스레드 그대로 하고, 화면 갱신만 메인으로 넘긴다.
+//
+
+import MWDATCamera
+import MWDATCore
+import Observation
+import UIKit
+
+/// 스트림 해상도 (SDK의 StreamingResolution을 화면용으로 감싼 것)
+enum StreamQuality: String, CaseIterable, Identifiable {
+  case low = "Low 360×640"
+  case medium = "Medium 504×896"
+  case high = "High 720×1280"
+
+  var id: String { rawValue }
+
+  var sdkValue: StreamingResolution {
+    switch self {
+    case .low: return .low
+    case .medium: return .medium
+    case .high: return .high
+    }
+  }
+}
+
+@Observable
+@MainActor
+final class GlassesStreamManager {
+  // MARK: 화면에 보여줄 상태
+
+  /// 연결 가능한 안경이 있는지
+  private(set) var hasActiveDevice = false
+  private(set) var sessionState: DeviceSessionState = .idle
+  private(set) var streamState: StreamState = .stopped
+  /// 가장 최근 프레임 (미리보기용)
+  private(set) var latestFrame: UIImage?
+  private(set) var stats = FrameProcessor.Stats()
+  var errorMessage: String?
+  /// 카메라 권한이 없을 때 "Meta AI 앱으로 이동할까요?" 확인창을 띄우기 위한 플래그
+  var showCameraPermissionPrompt = false
+
+  // MARK: 스트림 설정 (스트림 시작 전에 바꿀 수 있음)
+
+  /// 낮을수록 블루투스 압축이 덜 돼서 프레임당 화질은 오히려 좋아진다
+  var quality: StreamQuality = .low
+  /// 허용값: 2, 7, 15, 24, 30
+  var frameRate: UInt = 15
+  static let allowedFrameRates: [UInt] = [2, 7, 15, 24, 30]
+
+  // MARK: 파생 상태
+
+  var hasSession: Bool {
+    switch sessionState {
+    case .starting, .started, .paused, .stopping: return true
+    case .idle, .stopped: return false
+    }
+  }
+  var isSessionStarted: Bool { sessionState == .started }
+  var hasStream: Bool { streamState != .stopped }
+
+  var streamStateText: String {
+    switch streamState {
+    case .streaming: return "streaming"
+    case .starting: return "starting"
+    case .waitingForDevice: return "waiting for device"
+    case .stopping: return "stopping"
+    case .stopped: return "stopped"
+    case .paused: return "paused (안경 옆면을 탭하면 재개)"
+    }
+  }
+
+  // MARK: 내부
+
+  /// 프레임 연산 담당. 나중에 PC 전송/진동 연산은 이 클래스에 붙인다.
+  @ObservationIgnored let frameProcessor = FrameProcessor()
+
+  @ObservationIgnored private let wearables: WearablesInterface
+  @ObservationIgnored private let deviceSelector: AutoDeviceSelector
+  @ObservationIgnored private var deviceSession: DeviceSession?
+  @ObservationIgnored private var camera: MWDATCamera.Camera?
+  @ObservationIgnored private let sessionTokens = ListenerTokenBag()
+  @ObservationIgnored private let streamTokens = ListenerTokenBag()
+  @ObservationIgnored private var deviceMonitorTask: Task<Void, Never>?
+
+  init(wearables: WearablesInterface) {
+    self.wearables = wearables
+    // 연결된 안경 중 사용 가능한 것을 자동으로 고르는 선택기
+    self.deviceSelector = AutoDeviceSelector(wearables: wearables)
+
+    deviceMonitorTask = Task { [weak self] in
+      guard let self else { return }
+      for await deviceId in self.deviceSelector.activeDeviceStream() {
+        self.hasActiveDevice = deviceId != nil
+      }
+    }
+  }
+
+  // MARK: - 2단계: 세션
+
+  func startSession() {
+    guard !hasSession else { return }
+    do throws(DeviceSessionError) {
+      let session = try wearables.createSession(deviceSelector: deviceSelector)
+      deviceSession = session
+      // start() 전에 구독해야 초기 상태 변화를 놓치지 않는다
+      observeSession(session)
+      sessionState = .starting
+      try session.start()
+    } catch {
+      errorMessage = error.localizedDescription
+      sessionState = .idle
+      cleanupSession()
+    }
+  }
+
+  func endSession() {
+    guard let session = deviceSession else { return }
+    sessionState = .stopping
+    // 세션을 끄면 붙어 있던 카메라/스트림도 같이 꺼진다
+    session.stop()
+  }
+
+  private func observeSession(_ session: DeviceSession) {
+    session.statePublisher.listen { [weak self] state in
+      Task { @MainActor in
+        guard let self else { return }
+        self.sessionState = state
+        if state == .stopped { self.cleanupSession() }
+      }
+    }.store(in: sessionTokens)
+
+    session.errorPublisher.listen { [weak self] error in
+      Task { @MainActor in self?.errorMessage = error.localizedDescription }
+    }.store(in: sessionTokens)
+  }
+
+  private func cleanupSession() {
+    sessionTokens.clear()
+    deviceSession = nil
+  }
+
+  // MARK: - 3단계: 카메라 스트림
+
+  /// 카메라 권한부터 확인하고, 있으면 바로 스트림 시작. 없으면 확인창을 띄운다.
+  func startStream() async {
+    guard let session = deviceSession, session.state == .started else {
+      errorMessage = "먼저 세션을 시작하세요."
+      return
+    }
+    guard camera == nil else { return }
+
+    do {
+      if try await wearables.checkPermissionStatus(.camera) == .granted {
+        beginStream(on: session)
+      } else {
+        showCameraPermissionPrompt = true
+      }
+    } catch {
+      errorMessage = error.localizedDescription
+    }
+  }
+
+  /// 확인창에서 "허용하러 가기"를 누른 경우: Meta AI 앱으로 이동해 카메라 권한 요청
+  func requestCameraPermissionAndStart() async {
+    showCameraPermissionPrompt = false
+    guard let session = deviceSession, session.state == .started, camera == nil else { return }
+    do {
+      guard try await wearables.requestPermission(.camera) == .granted else {
+        errorMessage = "카메라 권한이 거부되었습니다."
+        return
+      }
+    } catch {
+      errorMessage = error.localizedDescription
+      return
+    }
+    beginStream(on: session)
+  }
+
+  private func beginStream(on session: DeviceSession) {
+    // .raw = SDK가 디코딩까지 해준 프레임 → makeUIImage()로 바로 이미지 변환 가능
+    let config = StreamConfiguration(
+      videoCodec: .raw,
+      resolution: quality.sdkValue,
+      frameRate: frameRate
+    )
+
+    do {
+      guard let newCamera = try session.addCamera(config: config) else {
+        errorMessage = "카메라를 만들지 못했습니다. 다시 시도하세요."
+        return
+      }
+      camera = newCamera
+      frameProcessor.reset()
+      observeStream(newCamera.stream)
+      streamState = .starting
+      newCamera.stream.start()
+    } catch {
+      camera = nil
+      errorMessage = error.localizedDescription
+    }
+  }
+
+  /// 스트림만 끄고 세션은 유지 (다시 startStream 가능)
+  func stopStream() {
+    guard let activeCamera = camera else { return }
+    streamState = .stopping
+    activeCamera.stop()
+  }
+
+  /// 스트리밍 중 사진 한 장 캡처 (결과는 photoDataPublisher로 들어옴)
+  func capturePhoto() {
+    guard streamState == .streaming else { return }
+    if camera?.stream.capturePhoto(format: .jpeg) != true {
+      errorMessage = "사진 캡처를 시작하지 못했습니다."
+    }
+  }
+
+  private func observeStream(_ stream: MWDATCamera.Stream) {
+    stream.statePublisher.listen { [weak self] state in
+      Task { @MainActor in
+        guard let self else { return }
+        self.streamState = state
+        if state == .stopped { self.clearStreamResources() }
+      }
+    }.store(in: streamTokens)
+
+    // ★ 핵심: 프레임이 들어올 때마다 호출됨 (SDK 스레드)
+    let processor = frameProcessor
+    stream.videoFramePublisher.listen { [weak self] frame in
+      guard let image = frame.makeUIImage() else { return }
+
+      // 연산은 여기(백그라운드)에서. 메인 스레드를 막으면 화면이 멈춘다.
+      let stats = processor.process(image)
+
+      Task { @MainActor in
+        self?.latestFrame = image
+        self?.stats = stats
+      }
+    }.store(in: streamTokens)
+
+    stream.photoDataPublisher.listen { photo in
+      // TODO: 필요하면 고화질 사진(photo.data, JPEG)을 저장하거나 PC로 전송
+      NSLog("[GlassFrame] 사진 수신: \(photo.data.count) bytes")
+    }.store(in: streamTokens)
+
+    stream.errorPublisher.listen { [weak self] error in
+      Task { @MainActor in self?.errorMessage = error.localizedDescription }
+    }.store(in: streamTokens)
+  }
+
+  private func clearStreamResources() {
+    streamTokens.clear()
+    // 스트림이 스스로 멈춘 경우에도 카메라를 세션에서 떼어내야 다음 addCamera가 된다
+    camera?.stop()
+    camera = nil
+    streamState = .stopped
+    latestFrame = nil
+  }
+}

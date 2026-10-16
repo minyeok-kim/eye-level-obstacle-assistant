@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>CFBundleDisplayName</key>
+	<string>Glass Frame</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>GlassFrameApp</string>
+	<key>CFBundlePackageType</key>
+	<string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+
+	<!-- Meta AI 앱이 등록/권한 처리 후 우리 앱을 다시 여는 주소: glassframe:// -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>glassframe</string>
+			</array>
+		</dict>
+	</array>
+
+	<!-- ===== DAT SDK 필수 설정 ===== -->
+	<key>MWDAT</key>
+	<dict>
+		<!-- 위 URL scheme과 반드시 같아야 함 -->
+		<key>AppLinkURLScheme</key>
+		<string>glassframe://</string>
+		<!-- Developer Mode에서는 비워둬도 됨 (빈 값 = 앱 인증 생략) -->
+		<key>MetaAppID</key>
+		<string>$(META_APP_ID)</string>
+		<key>ClientToken</key>
+		<string>$(CLIENT_TOKEN)</string>
+		<key>TeamID</key>
+		<string>$(DEVELOPMENT_TEAM)</string>
+	</dict>
+
+	<!-- 안경 통신 경로: BLE + Bluetooth Classic(카메라 스트림) + Wi-Fi -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>processing</string>
+		<string>bluetooth-central</string>
+		<string>bluetooth-peripheral</string>
+		<string>external-accessory</string>
+	</array>
+	<key>UISupportedExternalAccessoryProtocols</key>
+	<array>
+		<string>com.meta.ar.wearable</string>
+	</array>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Meta AI 안경과 연결하기 위해 필요합니다.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>Meta AI 안경과 연결하기 위해 필요합니다.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Wi-Fi로 안경을 찾고 연결하기 위해 필요합니다.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_bonjour._tcp</string>
+	</array>
+	<!-- ===== DAT SDK 필수 설정 끝 ===== -->
+
+	<!-- 가짜 안경(Mock) 테스트 시 폰 카메라를 영상 소스로 사용 -->
+	<key>NSCameraUsageDescription</key>
+	<string>테스트용 가짜 안경의 영상으로 폰 카메라를 사용합니다.</string>
+
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+	</dict>
+	<key>UILaunchScreen</key>
+	<dict/>
+	<key>UIRequiredDeviceCapabilities</key>
+	<array>
+		<string>arm64</string>
+	</array>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+</dict>
+</plist>

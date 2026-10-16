@@ -1,0 +1,43 @@
+# XcodeGen 설정 파일
+# Windows에는 Xcode가 없어서 .xcodeproj를 직접 만들 수 없으므로,
+# 이 텍스트 파일로 프로젝트를 정의하고 Mac(또는 GitHub Actions의 가상 Mac)에서
+# `xcodegen generate` 명령으로 GlassFrameApp.xcodeproj를 생성한다.
+
+name: GlassFrameApp
+
+options:
+  deploymentTarget:
+    iOS: "17.2"
+
+packages:
+  MWDAT:
+    url: https://github.com/facebook/meta-wearables-dat-ios
+    exactVersion: 1.0.1
+
+targets:
+  GlassFrameApp:
+    type: application
+    platform: iOS
+    sources:
+      - GlassFrameApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.glassframe   # 본인 것으로 바꿔도 됨
+        INFOPLIST_FILE: GlassFrameApp/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""   # Mac에서 직접 빌드할 때 본인 Apple 팀 ID
+        META_APP_ID: ""        # Developer Mode에서는 비워둠
+        CLIENT_TOKEN: ""
+    dependencies:
+      - package: MWDAT
+        product: MWDATCore
+      - package: MWDAT
+        product: MWDATCamera
+      - package: MWDAT
+        product: MWDATMockDevice
+    scheme: {}
