@@ -1,0 +1,5 @@
+# torch / torchvision 은 CUDA 버전에 맞게 별도 설치
+# depth_anything_3 는 공식 레포를 pip install -e 로 설치
+numpy
+opencv-python
+tqdm
