@@ -45,6 +45,10 @@ final class GlassesStreamManager {
   /// 가장 최근 프레임 (미리보기용)
   private(set) var latestFrame: UIImage?
   private(set) var stats = FrameProcessor.Stats()
+  /// 서버 전송 지표 (왕복 지연, 처리 시간, 전송 FPS 등)
+  private(set) var upload = FrameUploader.Metrics()
+  /// 가장 최근의 유효한 서버 결과 (박스, ID, 거리, 해당 프레임)
+  private(set) var latestResult: DetectionResult?
   var errorMessage: String?
   /// 카메라 권한이 없을 때 "Meta AI 앱으로 이동할까요?" 확인창을 띄우기 위한 플래그
   var showCameraPermissionPrompt = false
@@ -103,6 +107,27 @@ final class GlassesStreamManager {
         self.hasActiveDevice = deviceId != nil
       }
     }
+
+    let uploader = frameProcessor.uploader
+    Task {
+      await uploader.setHandlers(
+        onMetrics: { [weak self] metrics in
+          Task { @MainActor in self?.upload = metrics }
+        },
+        onResult: { [weak self] result in
+          Task { @MainActor in self?.apply(result) }
+        }
+      )
+    }
+  }
+
+  /// 서버 결과를 화면 상태에 반영하고, 화면까지 넘어온 시간을 지연 통계에 더한다.
+  private func apply(_ result: DetectionResult) {
+    latestResult = result
+    let uiMs = (ProcessInfo.processInfo.systemUptime - result.receivedUptime) * 1000
+    let uploader = frameProcessor.uploader
+    let total = result.totalBeforeUiMs
+    Task { await uploader.recordUI(uiMs: uiMs, totalBeforeUiMs: total) }
   }
 
   // MARK: - 2단계: 세션
@@ -201,6 +226,8 @@ final class GlassesStreamManager {
       }
       camera = newCamera
       frameProcessor.reset()
+      let uploader = frameProcessor.uploader
+      Task { await uploader.start() }
       observeStream(newCamera.stream)
       streamState = .starting
       newCamera.stream.start()
@@ -265,5 +292,9 @@ final class GlassesStreamManager {
     camera = nil
     streamState = .stopped
     latestFrame = nil
+    latestResult = nil
+    let uploader = frameProcessor.uploader
+    Task { await uploader.stop() }
+    upload = FrameUploader.Metrics()
   }
 }
