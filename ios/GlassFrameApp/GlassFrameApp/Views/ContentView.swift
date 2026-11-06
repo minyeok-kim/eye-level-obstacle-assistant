@@ -10,6 +10,7 @@ import SwiftUI
 struct ContentView: View {
   var wearables: WearablesManager
   @Bindable var stream: GlassesStreamManager
+  @State private var previewMode: PreviewMode = .resultFrame
 
   var body: some View {
     NavigationStack {
@@ -18,6 +19,8 @@ struct ContentView: View {
         registrationSection
         sessionSection
         streamSection
+        uploadSection
+        latencySection
         #if DEBUG
         mockSection
         #endif
@@ -48,20 +51,18 @@ struct ContentView: View {
 
   private var previewSection: some View {
     Section("미리보기") {
-      ZStack {
-        Rectangle().fill(.black)
-        if let frame = stream.latestFrame {
-          Image(uiImage: frame)
-            .resizable()
-            .scaledToFit()
-        } else {
-          Text("프레임 없음")
-            .foregroundStyle(.secondary)
-        }
+      DetectionPreview(stream: stream, mode: previewMode)
+        .aspectRatio(9.0 / 16.0, contentMode: .fit)
+        .frame(maxHeight: 360)
+        .frame(maxWidth: .infinity)
+
+      Picker("표시", selection: $previewMode) {
+        ForEach(PreviewMode.allCases) { Text($0.rawValue).tag($0) }
       }
-      .aspectRatio(9.0 / 16.0, contentMode: .fit)
-      .frame(maxHeight: 360)
-      .frame(maxWidth: .infinity)
+      .pickerStyle(.segmented)
+      Text(previewMode.hint)
+        .font(.caption)
+        .foregroundStyle(.secondary)
 
       LabeledContent("받은 프레임", value: "\(stream.stats.totalFrames)")
       LabeledContent("FPS", value: String(format: "%.1f", stream.stats.fps))
@@ -124,6 +125,10 @@ struct ContentView: View {
 
       LabeledContent("스트림 상태", value: stream.streamStateText)
 
+      NavigationLink("지연 측정 화면 (안경 → 폰)") {
+        LatencyClockView(stream: stream)
+      }
+
       if stream.hasStream {
         Button("사진 캡처") { stream.capturePhoto() }
           .disabled(stream.streamState != .streaming)
@@ -134,6 +139,75 @@ struct ContentView: View {
         }
         .disabled(!stream.isSessionStarted)
       }
+    }
+  }
+
+  // MARK: - ④ 서버 전송
+
+  private var uploadSection: some View {
+    Section("④ 서버 전송") {
+      LabeledContent("서버 연결", value: stream.upload.isConnected ? "연결됨" : "끊김 (재연결 중)")
+      if !stream.upload.isConnected {
+        LabeledContent("접속 시도 횟수", value: "\(stream.upload.connectAttempts)")
+        if !stream.upload.lastError.isEmpty {
+          Text(stream.upload.lastError)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+      }
+      LabeledContent(
+        "왕복 지연 (최근 / 평균)",
+        value: String(format: "%.0f / %.0f ms", stream.upload.rttMs, stream.upload.rttAvgMs))
+      LabeledContent("서버 처리 시간", value: String(format: "%.1f ms", stream.upload.processingMs))
+      LabeledContent(
+        "네트워크 구간 (추정)",
+        value: String(format: "%.0f ms", max(0, stream.upload.rttAvgMs - stream.upload.processingMs)))
+      LabeledContent(
+        "전송 / 응답 FPS",
+        value: String(format: "%.1f / %.1f", stream.upload.sendFPS, stream.upload.responseFPS))
+      LabeledContent(
+        "건너뜀 / 타임아웃 / 폐기",
+        value: "\(stream.upload.skipped) / \(stream.upload.timeouts) / \(stream.upload.discarded)")
+      LabeledContent("JPEG 크기", value: "\(stream.upload.jpegBytes / 1024) KB")
+      LabeledContent("탐지 수 (최근 응답)", value: "\(stream.upload.detectionCount)")
+    }
+  }
+
+  // MARK: - ⑤ 지연 분석
+
+  private var latencySection: some View {
+    Section("⑤ 지연 분석 (최근 120장, 평균 / p95)") {
+      LabeledContent(
+        "안경 → 폰 (capture, 측정 상수)",
+        value: String(format: "%.0f ms", UploaderConfig.glassesToPhoneMs))
+      latencyRow("폰 대기 (upload 일부)", .wait)
+      latencyRow("JPEG 인코딩 (upload 일부)", .encode)
+      latencyRow("네트워크 업+다운 합산", .network)
+      latencyRow("서버 대기", .serverQueue)
+      latencyRow("서버 디코딩", .decode)
+      latencyRow("탐지 + 추적 (detect)", .detectTrack)
+      latencyRow("거리 추정 (depth)", .depth)
+      latencyRow("서버 결과 정리", .post)
+      LabeledContent("판단 (decision)", value: "미구현")
+      LabeledContent("진동 출력 (ble)", value: "미구현")
+      latencyRow("서버 합계", .serverTotal)
+      latencyRow("화면 반영 대기", .ui)
+      latencyRow("총 지연 (진동 제외)", .total, emphasized: true)
+      Text("네트워크 = 폰이 잰 왕복 − 서버 합계. 업로드와 다운로드는 시계가 달라 나누지 않고 합쳐서 봅니다.")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+  }
+
+  private func latencyRow(_ title: String, _ stage: LatencyStage, emphasized: Bool = false) -> some View {
+    let value: String
+    if let stat = stream.upload.stages[stage] {
+      value = String(format: "%.1f / %.1f ms", stat.avg, stat.p95)
+    } else {
+      value = "—"
+    }
+    return LabeledContent(title) {
+      Text(value).fontWeight(emphasized ? .bold : .regular)
     }
   }
 

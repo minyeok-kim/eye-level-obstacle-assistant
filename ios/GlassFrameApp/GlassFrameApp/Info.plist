@@ -63,6 +63,18 @@
 	<array>
 		<string>com.meta.ar.wearable</string>
 	</array>
+	<!-- 서버(Tailscale IP)로 평문 ws:// 연결 허용. 서버 IP가 바뀌면 serverURL과 함께 수정 -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>100.95.70.55</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+		</dict>
+	</dict>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Meta AI 안경과 연결하기 위해 필요합니다.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
