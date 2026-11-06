@@ -31,6 +31,9 @@ final class FrameProcessor: Sendable {
 
   private let state = OSAllocatedUnfairLock(initialState: State())
 
+  /// 서버 전송 담당. 시작/종료는 GlassesStreamManager가 스트림과 함께 한다.
+  let uploader = FrameUploader()
+
   /// 프레임 한 장 처리. 처리 후 통계를 돌려준다.
   func process(_ image: UIImage) -> Stats {
     let now = Date()
@@ -48,8 +51,8 @@ final class FrameProcessor: Sendable {
       return s.stats
     }
 
-    // TODO(다음 단계): PC로 전송
-    //   if let jpeg = image.jpegData(compressionQuality: 0.7) { sender.send(jpeg) }
+    // 서버로 전송 (보낼 수 있을 때만 JPEG 인코딩하고, 아니면 최신 프레임 1장만 대기시킨다)
+    uploader.submit(image)
 
     return stats
   }
