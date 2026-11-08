@@ -1,0 +1,214 @@
+import math
+from pathlib import Path
+import unittest
+
+from decision_logic import CameraCalibration, DecisionConfig, DecisionEngine
+
+
+def config(**overrides):
+    return DecisionConfig(**(dict(normal_distance_m=4.0, urgent_distance_m=2.5,
+                                 distance_kind="z") | overrides))
+
+
+def camera(**overrides):
+    return CameraCalibration(**(dict(width=360, height=640, fx=400, fy=400, cx=180, cy=320) | overrides))
+
+
+def detection(distance=3.0, *, tid=17, xspan=None, bbox=None, **overrides):
+    # 왜곡 없는 시험 카메라: x_px = 180 + 400*X/Z.
+    if bbox is None:
+        lo, hi = xspan if xspan is not None else (-0.1, 0.1)
+        bbox = [180+400*lo/distance, 280, 180+400*hi/distance, 360]
+    return dict(track_id=tid, class_id=0, class_name="person", conf=0.9,
+                bbox=bbox, depth_median=distance) | overrides
+
+
+def frame(fid, *objects, **overrides):
+    return dict(frame_id=fid, image_width=360, image_height=640,
+                detections=list(objects)) | overrides
+
+
+class DecisionTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = DecisionEngine(config(), camera())
+
+    def test_first_frame_close_object_is_immediately_urgent_without_speed_or_id(self):
+        obj = detection(1.0)
+        del obj["track_id"]
+        out = self.engine.update(frame(0, obj), now=0)
+        self.assertEqual(out["command"]["level"], "urgent")
+        self.assertEqual(out["command"]["motors"], ["C1", "C2"])
+
+    def test_original_image_dimensions_can_be_supplied_without_payload_dimensions(self):
+        out = self.engine.update({"frame_id": 0, "detections": [detection()]}, image_size=(360, 640), now=0)
+        self.assertEqual(out["command"]["level"], "normal")
+
+    def test_current_wire_distance_and_optional_common_distance(self):
+        out = self.engine.update(frame(0, detection()), now=0)
+        self.assertEqual(out["target"]["distance_m"], 3.0)
+        out = self.engine.update(frame(1, detection(distance_m=1.2)), now=0.1)
+        self.assertEqual(out["command"]["level"], "urgent")
+
+    def test_body_corridor_and_direction_have_separate_boundaries(self):
+        for span, expected in [((-0.6, -0.3), "left"), ((-0.2, 0.2), "center"), ((0.3, 0.6), "right")]:
+            with self.subTest(span=span):
+                e = DecisionEngine(config(), camera())
+                out = e.update(frame(0, detection(2, xspan=span)), now=0)
+                self.assertEqual(out["command"]["direction"], expected)
+
+    def test_outside_corridor_is_not_warning_candidate(self):
+        out = self.engine.update(frame(0, detection(2, xspan=(0.6, 0.8))), now=0)
+        self.assertEqual(out["command"]["level"], "off")
+        self.assertEqual(out["objects"][0]["reason"], "outside_path")
+
+    def test_edge_overlap_counts_even_if_object_center_is_outside_corridor(self):
+        out = self.engine.update(frame(0, detection(3, xspan=(0.45, 0.85))), now=0)
+        self.assertEqual(out["command"]["direction"], "right")
+        self.assertEqual(out["command"]["level"], "normal")
+
+    def test_wide_object_covering_center_is_center(self):
+        out = self.engine.update(frame(0, detection(2, xspan=(-0.8, 0.8))), now=0)
+        self.assertEqual(out["command"]["direction"], "center")
+
+    def test_urgent_and_normal_distance_hysteresis(self):
+        self.assertEqual(self.engine.update(frame(0, detection(2.4)), now=0)["command"]["level"], "urgent")
+        self.assertEqual(self.engine.update(frame(1, detection(2.6)), now=0.1)["command"]["level"], "urgent")
+        self.assertEqual(self.engine.update(frame(2, detection(2.8)), now=0.2)["command"]["level"], "normal")
+        self.assertEqual(self.engine.update(frame(3, detection(4.1)), now=0.3)["command"]["level"], "normal")
+        self.assertEqual(self.engine.update(frame(4, detection(4.3)), now=0.4)["command"]["level"], "off")
+
+    def test_trial_warning_boundaries_are_inclusive_on_first_observation(self):
+        for distance, expected in ((4.01, "off"), (4.0, "normal"), (2.51, "normal"), (2.5, "urgent")):
+            with self.subTest(distance=distance):
+                engine = DecisionEngine(config(), camera())
+                out = engine.update(frame(0, detection(distance)), now=0)
+                self.assertEqual(out["command"]["level"], expected)
+
+    def test_missing_is_held_briefly_then_off_with_loss_status(self):
+        self.engine.update(frame(0, detection(1.0)), now=0)
+        out = self.engine.update(frame(1), now=0.1)
+        self.assertEqual(out["status"], "held_missing")
+        self.assertLessEqual(out["command"]["valid_for_ms"], 200)
+        out = self.engine.tick(now=0.31)
+        self.assertEqual(out["command"]["level"], "off")
+        self.assertEqual(out["status"], "target_lost")
+
+    def test_invalid_distance_does_not_become_zero_or_confirmed_clear(self):
+        self.engine.update(frame(0, detection(1)), now=0)
+        out = self.engine.update(frame(1, detection(depth_median=None)), now=0.1)
+        self.assertEqual(out["status"], "held_missing")
+        self.assertEqual(out["objects"][0]["reason"], "invalid_distance")
+        out = self.engine.update(frame(2, detection(depth_median=None)), now=0.4)
+        self.assertEqual(out["command"]["level"], "off")
+        self.assertEqual(out["status"], "degraded")
+
+    def test_confirmed_path_exit_clears_instead_of_being_treated_as_missing(self):
+        self.engine.update(frame(0, detection()), now=0)
+        out = self.engine.update(frame(1, detection(2, xspan=(0.7, 0.85))), now=0.1)
+        self.assertEqual(out["command"]["level"], "off")
+        self.assertEqual(out["status"], "ok")
+
+    def test_urgent_preempts_normal_and_distance_breaks_tie(self):
+        out = self.engine.update(frame(0, detection(3, tid=1), detection(2.2, tid=2)), now=0)
+        self.assertEqual(out["target"]["track_id"], 2)
+        out = self.engine.update(frame(1, detection(2.4, tid=1), detection(2, tid=2)), now=0.1)
+        self.assertEqual(out["target"]["track_id"], 2)
+
+    def test_existing_target_is_retained_for_nearly_equal_distances(self):
+        self.engine.update(frame(0, detection(3, tid=2)), now=0)
+        out = self.engine.update(frame(1, detection(2.9, tid=1), detection(3, tid=2)), now=0.1)
+        self.assertEqual(out["target"]["track_id"], 2)
+
+    def test_duplicate_and_old_frames_do_not_refresh_input_deadline(self):
+        self.engine.update(frame(2, detection()), now=0)
+        self.assertEqual(self.engine.update(frame(2, detection(1)), now=0.1)["status"], "ignored")
+        self.engine.update(frame(1, detection(1)), now=0.9)
+        out = self.engine.tick(now=1.01)
+        self.assertEqual(out["status"], "stale")
+        self.assertEqual(out["command"]["level"], "off")
+
+    def test_no_new_frames_produces_stop_on_tick(self):
+        self.engine.update(frame(0, detection()), now=0)
+        out = self.engine.tick(now=1.1)
+        self.assertEqual(out["status"], "stale")
+        self.assertEqual(out["command"]["motors"], [])
+
+    def test_missing_detections_field_is_error_not_normal_empty_frame(self):
+        out = self.engine.update({"frame_id": 0, "image_width": 360, "image_height": 640}, now=0)
+        self.assertEqual(out["status"], "degraded")
+        self.assertEqual(out["reason"], "detections_required")
+
+    def test_unsupported_classes_low_confidence_predictions_and_duplicate_ids(self):
+        examples = [
+            detection(class_id=25, class_name="umbrella"),
+            detection(conf=0.1), detection(observed=False),
+            detection(depth_median=math.nan), detection(distance_valid=False),
+        ]
+        for obj in examples:
+            out = DecisionEngine(config(), camera()).update(frame(0, obj), now=0)
+            self.assertEqual(out["command"]["level"], "off")
+        out = self.engine.update(frame(0, detection(tid=4), detection(tid=4)), now=0)
+        self.assertTrue(all(o["reason"] == "invalid_or_duplicate_track_id" for o in out["objects"]))
+
+    def test_mismatched_or_missing_camera_produces_unknown_not_fake_metric_width(self):
+        for cam in (None, camera(width=720)):
+            out = DecisionEngine(config(), cam).update(frame(0, detection()), now=0)
+            self.assertEqual(out["status"], "degraded")
+            self.assertEqual(out["command"]["level"], "off")
+
+    def test_session_reset_accepts_frame_zero_and_clears_old_hysteresis(self):
+        self.engine.update(frame(10, detection(1)), now=0)
+        out = self.engine.update(frame(0, detection(2.6), session_id="next"), now=0.1)
+        self.assertEqual(out["command"]["level"], "normal")
+        self.assertEqual(out["session_id"], "next")
+
+    def test_repeated_same_output_does_not_request_pattern_restart(self):
+        first = self.engine.update(frame(0, detection()), now=0)
+        second = self.engine.update(frame(1, detection()), now=0.1)
+        self.assertTrue(first["command"]["changed"])
+        self.assertFalse(second["command"]["changed"])
+        self.assertGreater(second["command"]["command_seq"], first["command"]["command_seq"])
+
+    def test_supplied_stale_source_age_rejected_even_if_just_received(self):
+        out = self.engine.update(frame(0, detection(1), frame_age_ms=600), now=0)
+        self.assertEqual(out["reason"], "stale_or_invalid_source_age")
+        self.assertEqual(out["command"]["level"], "off")
+
+    def test_clock_cannot_go_backwards(self):
+        self.engine.tick(now=1)
+        with self.assertRaises(ValueError):
+            self.engine.tick(now=0)
+
+    def test_invalid_threshold_configuration_rejected(self):
+        with self.assertRaises(ValueError):
+            config(urgent_distance_m=4)
+
+
+class CameraTests(unittest.TestCase):
+    def test_pinhole_metric_coordinates(self):
+        self.assertEqual(camera().lateral_span([140, 280, 220, 360], 2, distance_kind="z"), (-0.2, 0.2))
+
+    def test_mirrored_image_swaps_direction(self):
+        lo, hi = camera(mirrored=True).lateral_span([240, 280, 300, 360], 2, distance_kind="z")
+        self.assertLess(hi, 0)
+
+    def test_range_is_not_treated_as_axial_depth(self):
+        cam = camera()
+        z_span = cam.lateral_span([240, 280, 300, 360], 2, distance_kind="z")
+        range_span = cam.lateral_span([240, 280, 300, 360], 2, distance_kind="range")
+        self.assertLess(range_span[1], z_span[1])
+
+    def test_supplied_glasses_calibration_inverse_reprojection(self):
+        path = Path(__file__).resolve().parents[2]/"eye-level-obstacle-assistant-main/depth/da3_metric/calib/intrinsics.json"
+        if not path.exists():
+            self.skipTest("팀원 폴더가 없는 다른 컴퓨터에서는 독립 시험만 실행")
+        cam = CameraCalibration.from_json(path)
+        for u, v in ((0, 0), (360, 640), (180, 320), (300, 500), (60, 100)):
+            x, y = cam.normalized_ray(u, v)
+            dx, dy = cam._distort(x, y)
+            self.assertAlmostEqual(dx*cam.fx+cam.cx, u, places=5)
+            self.assertAlmostEqual(dy*cam.fy+cam.cy, v, places=5)
+
+
+if __name__ == "__main__":
+    unittest.main()
