@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 평문(ws://) 허용 주소. UploaderConfig.SERVER_URL을 바꾸면 여기도 같이 바꿀 것. -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">100.95.70.55</domain>
+    </domain-config>
+</network-security-config>

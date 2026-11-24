@@ -229,8 +229,3 @@ xcuserdata/
 *.ipa
 .DS_Store
 
-# ===== depth/da3_metric =====
-# 공식 Depth-Anything-3 저장소 clone (README의 설치 방법 참고)
-depth/da3_metric/Depth-Anything-3/
-# 추론 결과 (.npy 등 대용량)
-depth/da3_metric/output/
