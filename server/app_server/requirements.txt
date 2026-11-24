@@ -1,0 +1,6 @@
+# PyTorch(cu128)는 먼저 따로 설치한다. README 참고.
+fastapi
+uvicorn[standard]
+pillow
+numpy<2
+ultralytics
