@@ -188,6 +188,10 @@ struct ContentView: View {
         LatencyClockView(stream: stream)
       }
 
+      NavigationLink("회피 판단 (위에서 본 그림)") {
+        DecisionMapView(stream: stream)
+      }
+
       if stream.hasStream {
         Button("사진 캡처") { stream.capturePhoto() }
           .disabled(stream.streamState != .streaming)
