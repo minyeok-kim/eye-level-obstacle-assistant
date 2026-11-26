@@ -1,33 +1,17 @@
 import CoreBluetooth
 import Foundation
 
-struct ServerHapticDecision: Decodable, Sendable {
-  struct Target: Decodable, Sendable {
-    let distanceM: Double?
-  }
+extension Decision {
+  /// 이 거리(m) 이하의 긴급 경고는 "보행 정지"로 보낸다
+  fileprivate static let vestStopDistanceM = 1.2
 
-  private static let stopDistanceM = 1.2
-  let status: String
-  let command: ServerHapticCommand?
-  let target: Target?
-
-  var currentCommand: ServerHapticCommand? {
-    status == "ok" || status == "held_missing" ? command : nil
-  }
-
-  var action: String? {
-    let distance = target?.distanceM ?? .infinity
-    return currentCommand?.action(shouldStop: distance > 0 && distance <= Self.stopDistanceM)
-  }
-}
-
-struct ServerHapticCommand: Decodable, Sendable {
-  let direction: String?
-  let level: String
-  let validForMs: Int
-
-  func action(shouldStop: Bool) -> String? {
-    guard level == "normal" || level == "urgent", let direction else { return nil }
+  /// 조끼로 보낼 동작과 유효 시간(ms). 경고가 없거나 판단이 유효하지 않으면 nil.
+  /// 동작: 방향(L·C·R) + 단계(N 일반, U 긴급, S 보행 정지)
+  fileprivate var vestCommand: (action: String, validForMs: Int)? {
+    guard status == "ok" || status == "held_missing",
+      let command, let level = command.level, level == "normal" || level == "urgent",
+      let direction = command.direction, let validForMs = command.validForMs
+    else { return nil }
     let side: String
     switch direction {
     case "left": side = "L"
@@ -35,8 +19,10 @@ struct ServerHapticCommand: Decodable, Sendable {
     case "right": side = "R"
     default: return nil
     }
-    if level == "urgent" && shouldStop { return side + "S" }
-    return side + (level == "urgent" ? "U" : "N")
+    let distance = target?.distanceM ?? .infinity
+    let shouldStop = level == "urgent" && distance > 0 && distance <= Self.vestStopDistanceM
+    if shouldStop { return (side + "S", validForMs) }
+    return (side + (level == "urgent" ? "U" : "N"), validForMs)
   }
 }
 
@@ -92,11 +78,11 @@ final class VestHaptics: NSObject, @preconcurrency CBCentralManagerDelegate,
     }
   }
 
-  func submit(_ decision: ServerHapticDecision?, receivedAt: TimeInterval) {
+  func submit(_ decision: Decision?, receivedAt: TimeInterval) {
     guard active, ready else { return }
-    if let command = decision?.currentCommand, let action = decision?.action, command.validForMs > 0 {
-      let duration = Double(min(command.validForMs, Self.maxValidMs)) / 1000
-      pending = Write(action: action, deadline: receivedAt + duration)
+    if let haptic = decision?.vestCommand, haptic.validForMs > 0 {
+      let duration = Double(min(haptic.validForMs, Self.maxValidMs)) / 1000
+      pending = Write(action: haptic.action, deadline: receivedAt + duration)
     } else {
       pending = Write(action: "OFF", deadline: nil)
     }

@@ -21,7 +21,8 @@
 //   [18..21] imageLength      UInt32
 //
 // 응답 (텍스트 JSON)
-//   protocol_version, frame_id, processing_ms, detections[ {class_id, class_name, conf, bbox, depth_median, direction} ]
+//   protocol_version, frame_id, processing_ms, server_ms{...}, detections[ {track_id, class_id, class_name, conf, bbox, depth_median} ],
+//   decision{status, reason, target, objects[], command}   (서버 decision_logic이 꺼져 있으면 없음)
 //
 
 import Foundation
@@ -34,6 +35,8 @@ enum UploaderConfig {
   /// Tailscale 주소. 평문(ws://) 연결이라 Info.plist의 NSAppTransportSecurity 예외 도메인에
   /// 같은 주소가 들어 있어야 한다. 서버 주소를 바꾸면 두 곳을 같이 바꿀 것.
   static let serverURL = URL(string: "ws://100.95.70.55:8000/ws")!
+  /// 판단 설정(/health)을 받는 주소. serverURL과 같은 서버의 http 주소다.
+  static let healthURL = URL(string: "http://100.95.70.55:8000/health")!
   static let protocolVersion: UInt8 = 1
   static let headerSize = 22
 
@@ -66,6 +69,7 @@ struct Detection: Decodable, Sendable {
   let bboxArea: Double?
   /// 미터. 거리를 계산하지 않았거나 값이 없으면 nil
   let depthMedian: Double?
+  /// 예전 서버 응답용. 지금 서버는 보내지 않는다 (판단은 decision에 있다).
   let direction: String?
 }
 
@@ -76,7 +80,112 @@ struct ServerTiming: Decodable, Sendable {
   let detectTrack: Double?
   let depth: Double?
   let post: Double?
+  /// 서버 위험 판단(decision_logic) 시간. 판단이 꺼져 있으면 nil
+  let decision: Double?
   let total: Double?
+}
+
+// MARK: - 서버 위험 판단 (decision_logic)
+
+/// 판단 대상 (가장 먼저 경고해야 할 물체). 좌우 범위는 몸 중심 기준 미터, 오른쪽이 +.
+struct DecisionTarget: Decodable, Sendable {
+  let trackId: Int?
+  let classId: Int?
+  let distanceM: Double?
+  let level: String?
+  /// 장애물이 있는 위치(left / center / right). 피할 방향이 아니다.
+  let direction: String?
+  let lateralMinM: Double?
+  let lateralMaxM: Double?
+}
+
+/// detections[index] 하나에 대한 판단.
+/// status: candidate(경고 후보) / watch(경로 안이지만 경고 거리 밖) / excluded(경로 밖 등) / unknown(판단 불가)
+struct DecisionObject: Decodable, Sendable {
+  let index: Int?
+  let status: String?
+  let reason: String?
+  let level: String?
+  let direction: String?
+  let distanceM: Double?
+  let pathOverlap: Bool?
+  let trackId: Int?
+  let classId: Int?
+  let lateralMinM: Double?
+  let lateralMaxM: Double?
+}
+
+/// 진동 명령 (논리 명령. 실제 BLE 전송은 아직 없음). 모터는 L1 L2 C1 C2 R1 R2.
+struct DecisionCommand: Decodable, Sendable {
+  let commandSeq: Int?
+  let direction: String?
+  let level: String?
+  let motors: [String]?
+  let changed: Bool?
+  let validForMs: Int?
+  let targetTrackId: Int?
+}
+
+struct Decision: Decodable, Sendable {
+  /// ok / held_missing / target_lost / degraded / ignored / error 등
+  let status: String?
+  let reason: String?
+  let target: DecisionTarget?
+  let objects: [DecisionObject]?
+  let command: DecisionCommand?
+
+  /// 지금 경고 단계 (명령 기준): off / normal / urgent
+  var level: String { command?.level ?? target?.level ?? "off" }
+
+  var objectList: [DecisionObject] { objects ?? [] }
+
+  func object(at index: Int) -> DecisionObject? {
+    objectList.first { $0.index == index }
+  }
+
+  /// 판단 대상에 해당하는 detections 인덱스 (추적 ID, 없으면 후보 물체의 거리로 찾는다)
+  func targetIndex(in detections: [Detection]) -> Int? {
+    guard let t = target else { return nil }
+    if let id = t.trackId,
+      let i = detections.firstIndex(where: { $0.trackId == id && $0.classId == t.classId })
+    {
+      return i
+    }
+    return objectList.first { $0.status == "candidate" && $0.distanceM == t.distanceM }?.index
+  }
+}
+
+/// 서버 판단 설정 (/health의 decision 항목). [회피 판단] 창의 그림 기준선이다.
+/// 서버에서 못 받으면 decision_logic 기본값(DEFAULT)으로 그린다.
+struct DecisionGeometry: Sendable, Equatable {
+  var normalM: Double = 4.0
+  var urgentM: Double = 2.5
+  /// 진행 경로 반폭 = 몸 폭/2 + 좌우 여유
+  var pathHalfWidthM: Double = 0.5
+  /// 이 띠를 가로막으면 정면(center)
+  var centerHalfWidthM: Double = 0.1
+  /// 경고 중인 대상은 이만큼 더 멀어져야 해제
+  var releaseDistanceM: Double = 0.2
+  var fromServer = false
+
+  static let `default` = DecisionGeometry()
+
+  /// /health 응답에서 판단 설정을 읽는다. 판단이 꺼져 있거나 형식이 다르면 nil. 빠진 값은 기본값.
+  static func parseHealth(_ data: Data) -> DecisionGeometry? {
+    guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      let d = root["decision"] as? [String: Any],
+      (d["enabled"] as? Bool) == true
+    else { return nil }
+    func number(_ key: String) -> Double? { (d[key] as? NSNumber)?.doubleValue }
+    let def = DecisionGeometry.default
+    return DecisionGeometry(
+      normalM: number("normal_m") ?? def.normalM,
+      urgentM: number("urgent_m") ?? def.urgentM,
+      pathHalfWidthM: number("path_half_width_m") ?? def.pathHalfWidthM,
+      centerHalfWidthM: number("center_half_width_m") ?? def.centerHalfWidthM,
+      releaseDistanceM: number("release_distance_margin_m") ?? def.releaseDistanceM,
+      fromServer: true)
+  }
 }
 
 /// 지연 분석에 쓰는 단계
@@ -89,6 +198,7 @@ enum LatencyStage: String, CaseIterable, Sendable {
   case detectTrack  // 서버: 탐지 + 추적
   case depth        // 서버: 거리 추정 (계산한 프레임만)
   case post         // 서버: 결과 정리
+  case decision     // 서버: 위험 판단 (decision_logic)
   case serverTotal  // 서버 합계
   case ui           // 폰: 응답 수신 ~ 화면 반영 시작
   case total        // 안경 → 화면 반영까지 합계 (진동 출력 제외)
@@ -108,7 +218,8 @@ struct DetectionResult: @unchecked Sendable {
   let ageMs: Double
   let processingMs: Double?
   let detections: [Detection]
-  let decision: ServerHapticDecision?
+  /// 서버 위험 판단. 서버에서 판단 엔진이 꺼져 있으면 nil
+  let decision: Decision?
   let server: ServerTiming?
   /// 이 결과가 나온 프레임. 미리보기에서 박스를 정확히 맞춰 그리려고 보관한다.
   let image: UIImage?
@@ -122,20 +233,20 @@ private struct WireResponse: Decodable {
   let processingMs: Double?
   let serverMs: ServerTiming?
   let detections: [Detection]?
-  let decision: ServerHapticDecision?
+  /// 판단 부분의 형식이 달라도 탐지 결과까지 버리지 않도록, 읽지 못하면 nil로 둔다.
+  let decision: Decision?
 
   private enum CodingKeys: String, CodingKey {
     case frameId, processingMs, serverMs, detections, decision
   }
 
-  init(from decoder: any Decoder) throws {
-    let fields = try decoder.container(keyedBy: CodingKeys.self)
-    frameId = try fields.decode(UInt32.self, forKey: .frameId)
-    processingMs = try fields.decodeIfPresent(Double.self, forKey: .processingMs)
-    serverMs = try fields.decodeIfPresent(ServerTiming.self, forKey: .serverMs)
-    detections = try fields.decodeIfPresent([Detection].self, forKey: .detections)
-    // 진동 정보의 형식이 달라도 장애물 감지 결과는 화면에 표시한다.
-    decision = try? fields.decodeIfPresent(ServerHapticDecision.self, forKey: .decision)
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    frameId = try c.decode(UInt32.self, forKey: .frameId)
+    processingMs = try? c.decodeIfPresent(Double.self, forKey: .processingMs)
+    serverMs = try? c.decodeIfPresent(ServerTiming.self, forKey: .serverMs)
+    detections = try? c.decodeIfPresent([Detection].self, forKey: .detections)
+    decision = try? c.decodeIfPresent(Decision.self, forKey: .decision)
   }
 }
 
@@ -215,6 +326,7 @@ actor FrameUploader {
 
   private var onMetrics: (@Sendable (Metrics) -> Void)?
   private var onResult: (@Sendable (DetectionResult) -> Void)?
+  private var onDecisionGeometry: (@Sendable (DecisionGeometry?) -> Void)?
 
   init() {
     let config = URLSessionConfiguration.default
@@ -229,10 +341,12 @@ actor FrameUploader {
 
   func setHandlers(
     onMetrics: @escaping @Sendable (Metrics) -> Void,
-    onResult: @escaping @Sendable (DetectionResult) -> Void
+    onResult: @escaping @Sendable (DetectionResult) -> Void,
+    onDecisionGeometry: (@Sendable (DecisionGeometry?) -> Void)? = nil
   ) {
     self.onMetrics = onMetrics
     self.onResult = onResult
+    self.onDecisionGeometry = onDecisionGeometry
   }
 
   // MARK: 시작 / 종료
@@ -388,6 +502,7 @@ actor FrameUploader {
         consecutiveTimeouts = 0
         metrics.isConnected = true
         publish()
+        Task { await self.fetchDecisionGeometry() }
 
         await receiveLoop(ws)  // 연결이 끊기면 돌아온다
 
@@ -413,6 +528,21 @@ actor FrameUploader {
       attempt += 1
       try? await Task.sleep(for: .seconds(delay))
     }
+  }
+
+  /// 연결된 서버의 /health에서 판단 설정을 받는다. 실패하면 nil (화면은 기본값으로 그린다).
+  private func fetchDecisionGeometry() async {
+    var request = URLRequest(url: UploaderConfig.healthURL)
+    request.timeoutInterval = 3
+    let geometry: DecisionGeometry?
+    if let (data, response) = try? await session.data(for: request),
+      (response as? HTTPURLResponse)?.statusCode == 200
+    {
+      geometry = DecisionGeometry.parseHealth(data)
+    } else {
+      geometry = nil
+    }
+    onDecisionGeometry?(geometry)
   }
 
   /// 연결 확인용 ping. 성공하면 nil, 실패하면 오류를 돌려준다.
@@ -470,6 +600,7 @@ actor FrameUploader {
     record(.detectTrack, response.serverMs?.detectTrack)
     record(.depth, response.serverMs?.depth)
     record(.post, response.serverMs?.post)
+    record(.decision, response.serverMs?.decision)
     record(.serverTotal, serverTotal)
     releaseSlot()
 
