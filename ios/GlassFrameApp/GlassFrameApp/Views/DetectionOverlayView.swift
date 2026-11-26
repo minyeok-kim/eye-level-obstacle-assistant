@@ -4,6 +4,9 @@
 // 미리보기 위에 서버 결과(박스, 추적 ID, 거리)를 그린다.
 //   결과 프레임 : 서버가 처리한 바로 그 프레임 위에 그린다. 박스가 정확히 맞고, 화면은 처리 시간만큼 늦다.
 //   라이브      : 실시간 영상 위에 가장 최근 결과를 그린다. 움직이면 박스가 어긋난다.
+// 서버 위험 판단(decision_logic)도 함께 그린다:
+//   경고 후보는 단계 색(긴급 빨강·일반 주황), 판단 불가는 회색, 판단 대상은 굵은 테두리,
+//   박스 라벨 끝에 판단 표시(긴급·일반·관찰·경로 밖·판단 불가)를 붙인다.
 //
 
 import SwiftUI
@@ -43,6 +46,8 @@ struct DetectionPreview: View {
     let resultImage = (mode == .resultFrame && fresh) ? result?.image : nil
     let shown = resultImage ?? stream.latestFrame
     let boxes = (fresh ? result?.detections : nil) ?? []
+    let decision = fresh ? result?.decision : nil
+    let target = (decision != nil && decision?.level != "off") ? decision?.targetIndex(in: boxes) : nil
 
     ZStack {
       Rectangle().fill(.black)
@@ -58,9 +63,11 @@ struct DetectionPreview: View {
               .resizable()
               .scaledToFit()
               .frame(width: geo.size.width, height: geo.size.height)
-            ForEach(Array(boxes.enumerated()), id: \.offset) { _, detection in
+            ForEach(Array(boxes.enumerated()), id: \.offset) { index, detection in
               if let b = detection.bbox, b.count == 4 {
-                box(detection, b, scale: scale, offsetX: offsetX, offsetY: offsetY)
+                box(
+                  detection, b, scale: scale, offsetX: offsetX, offsetY: offsetY,
+                  object: decision?.object(at: index), isTarget: index == target)
               }
             }
           }
@@ -72,20 +79,24 @@ struct DetectionPreview: View {
   }
 
   private func box(
-    _ d: Detection, _ b: [Double], scale: CGFloat, offsetX: CGFloat, offsetY: CGFloat
+    _ d: Detection, _ b: [Double], scale: CGFloat, offsetX: CGFloat, offsetY: CGFloat,
+    object: DecisionObject?, isTarget: Bool
   ) -> some View {
     let x = CGFloat(b[0]) * scale + offsetX
     let y = CGFloat(b[1]) * scale + offsetY
     let w = CGFloat(b[2] - b[0]) * scale
     let h = CGFloat(b[3] - b[1]) * scale
-    let color = Self.color(for: d.classId)
+    // 경고 후보면 단계 색, 판단 불가면 회색, 나머지(경로 밖·경고 거리 밖)는 종류 색
+    let color = RiskVisuals.objectColor(object) ?? Self.color(for: d.classId)
+    let tag = RiskVisuals.objectTag(object)
+    let label = Self.label(for: d) + (tag.isEmpty ? "" : " " + tag)
     return ZStack(alignment: .topLeading) {
       Rectangle()
-        .stroke(color, lineWidth: 2)
+        .stroke(color, lineWidth: isTarget ? 5 : 2)
         .frame(width: w, height: h)
-      Text(Self.label(for: d))
+      Text(label)
         .font(.system(size: 11, weight: .bold, design: .monospaced))
-        .foregroundStyle(.black)
+        .foregroundStyle(color == RiskVisuals.unknownColor ? Color.white : Color.black)
         .padding(.horizontal, 3)
         .background(color)
         .offset(y: -15)

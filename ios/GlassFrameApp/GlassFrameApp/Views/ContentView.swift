@@ -16,6 +16,7 @@ struct ContentView: View {
     NavigationStack {
       List {
         previewSection
+        riskSection
         registrationSection
         sessionSection
         streamSection
@@ -51,6 +52,10 @@ struct ContentView: View {
 
   private var previewSection: some View {
     Section("미리보기") {
+      RiskBanner(decision: stream.decision, state: stream.decisionState)
+        .listRowInsets(EdgeInsets())
+        .listRowBackground(Color.clear)
+
       DetectionPreview(stream: stream, mode: previewMode)
         .aspectRatio(9.0 / 16.0, contentMode: .fit)
         .frame(maxHeight: 360)
@@ -70,6 +75,60 @@ struct ContentView: View {
         "해상도",
         value: "\(Int(stream.stats.frameSize.width))×\(Int(stream.stats.frameSize.height))"
       )
+    }
+  }
+
+  // MARK: - 위험 판단 (서버 decision_logic)
+
+  private var riskSection: some View {
+    Section("위험 판단 (서버 decision_logic)") {
+      let d = stream.decision
+      LabeledContent("상태") {
+        switch stream.decisionState {
+        case .noData: Text("결과 대기")
+        case .stale: Text("끊김 (판단 불가)")
+        case .ok: Text(d?.status ?? "서버 판단 없음")
+        }
+      }
+      if let d {
+        LabeledContent("사유", value: RiskVisuals.reasonText(d.reason))
+        LabeledContent("경고") {
+          Text(RiskVisuals.levelText(d.level)).fontWeight(.bold)
+        }
+        LabeledContent(
+          "방향 (장애물 위치)",
+          value: RiskVisuals.directionText(d.command?.direction ?? d.target?.direction))
+        LabeledContent("대상", value: d.target.map(RiskVisuals.targetText) ?? "-")
+        if let t = d.target, let lo = t.lateralMinM, let hi = t.lateralMaxM {
+          LabeledContent("대상 좌우 범위 (몸 기준)", value: String(format: "%+.2f ~ %+.2f m", lo, hi))
+        }
+        if let c = d.command {
+          let motors = c.motors ?? []
+          LabeledContent("진동 명령", value: motors.isEmpty ? "없음" : motors.joined(separator: " "))
+          let seq = c.commandSeq.map { String($0) } ?? "-"
+          let valid = c.validForMs.map { String($0) } ?? "-"
+          let changed = c.changed == true ? " · 바뀜" : ""
+          LabeledContent("명령 번호 · 유효 시간", value: "#\(seq) · \(valid) ms\(changed)")
+        }
+        let counts = Dictionary(grouping: d.objectList, by: { $0.status ?? "unknown" }).mapValues(\.count)
+        LabeledContent(
+          "물체 판단",
+          value:
+            "후보 \(counts["candidate"] ?? 0) · 관찰 \(counts["watch"] ?? 0) · 제외 \(counts["excluded"] ?? 0) · 판단 불가 \(counts["unknown"] ?? 0)"
+        )
+        LabeledContent(
+          "판단 시간 (서버)",
+          value: stream.latestResult?.server?.decision.map { String(format: "%.2f ms", $0) } ?? "—")
+      } else {
+        Text("서버 응답에 판단 결과가 없습니다. 서버에서 decision_logic을 불러왔는지 /health의 decision 항목을 확인하세요.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+      Text(
+        "기준은 서버 decision_logic 설정입니다 (기본: 일반 4.0m · 긴급 2.5m 이하, 진행 경로 = 몸 폭 0.8m + 좌우 여유 0.1m, 중앙 구간 ±0.1m). 서버 /health의 decision 항목에서 실제 값을 확인할 수 있습니다. 방향은 장애물이 있는 위치이며 피할 방향이 아닙니다."
+      )
+      .font(.caption)
+      .foregroundStyle(.secondary)
     }
   }
 
@@ -188,7 +247,7 @@ struct ContentView: View {
       latencyRow("탐지 + 추적 (detect)", .detectTrack)
       latencyRow("거리 추정 (depth)", .depth)
       latencyRow("서버 결과 정리", .post)
-      LabeledContent("판단 (decision)", value: "미구현")
+      latencyRow("판단 (decision)", .decision)
       LabeledContent("진동 출력 (ble)", value: "미구현")
       latencyRow("서버 합계", .serverTotal)
       latencyRow("화면 반영 대기", .ui)
