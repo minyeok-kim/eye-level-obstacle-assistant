@@ -33,6 +33,17 @@ enum StreamQuality: String, CaseIterable, Identifiable {
   }
 }
 
+/// 서버 위험 판단을 지금 믿어도 되는 상태인지.
+/// STALE(끊김)은 "안전함"이 아니라 "판단 불가"다. 마지막 판단은 나이 표시와 함께 계속 보여 준다.
+enum DecisionState: Sendable {
+  /// 아직 받은 결과가 없음 (스트림 시작 전·직후)
+  case noData
+  /// 최근 결과가 있음
+  case ok
+  /// 결과가 끊김 (마지막 결과가 staleSeconds보다 오래됨)
+  case stale
+}
+
 @Observable
 @MainActor
 final class GlassesStreamManager {
@@ -49,6 +60,13 @@ final class GlassesStreamManager {
   private(set) var upload = FrameUploader.Metrics()
   /// 가장 최근의 유효한 서버 결과 (박스, ID, 거리, 해당 프레임)
   private(set) var latestResult: DetectionResult?
+  /// 서버 위험 판단 (가장 최근 결과의 decision). 서버에서 판단이 꺼져 있으면 nil
+  private(set) var decision: Decision?
+  private(set) var decisionState: DecisionState = .noData
+  /// 서버 판단 기준선 (/health). 못 받으면 decision_logic 기본값
+  private(set) var decisionGeometry = DecisionGeometry.default
+  /// 마지막 결과를 받은 지 얼마나 지났는지 (초). 결과가 없으면 nil. 끊김 표시용.
+  private(set) var decisionAgeSeconds: Double?
   var errorMessage: String?
   /// 카메라 권한이 없을 때 "Meta AI 앱으로 이동할까요?" 확인창을 띄우기 위한 플래그
   var showCameraPermissionPrompt = false
@@ -60,6 +78,9 @@ final class GlassesStreamManager {
   /// 허용값: 2, 7, 15, 24, 30
   var frameRate: UInt = 15
   static let allowedFrameRates: [UInt] = [2, 7, 15, 24, 30]
+
+  /// 이 시간(초) 넘게 결과가 없으면 끊김(STALE)으로 본다
+  static let decisionStaleSeconds: TimeInterval = 1.0
 
   // MARK: 파생 상태
 
@@ -96,6 +117,8 @@ final class GlassesStreamManager {
   @ObservationIgnored private let sessionTokens = ListenerTokenBag()
   @ObservationIgnored private let streamTokens = ListenerTokenBag()
   @ObservationIgnored private var deviceMonitorTask: Task<Void, Never>?
+  @ObservationIgnored private var staleCheckTask: Task<Void, Never>?
+  @ObservationIgnored private var lastResultUptime: TimeInterval?
 
   init(wearables: WearablesInterface) {
     self.wearables = wearables
@@ -117,6 +140,9 @@ final class GlassesStreamManager {
         },
         onResult: { [weak self] result in
           Task { @MainActor in self?.apply(result) }
+        },
+        onDecisionGeometry: { [weak self] geometry in
+          Task { @MainActor in self?.decisionGeometry = geometry ?? .default }
         }
       )
     }
@@ -128,11 +154,41 @@ final class GlassesStreamManager {
       latestResult.map({ $0.frameId < result.frameId }) ?? true
     else { return }
     latestResult = result
+    decision = result.decision
+    decisionState = .ok
+    decisionAgeSeconds = 0
+    lastResultUptime = ProcessInfo.processInfo.systemUptime
     vestHaptics.submit(result.decision, receivedAt: result.receivedUptime)
     let uiMs = (ProcessInfo.processInfo.systemUptime - result.receivedUptime) * 1000
     let uploader = frameProcessor.uploader
     let total = result.totalBeforeUiMs
     Task { await uploader.recordUI(uiMs: uiMs, totalBeforeUiMs: total) }
+  }
+
+  /// 0.1초마다 마지막 결과의 나이를 보고, 오래되면 끊김(STALE)으로 바꾼다.
+  private func startStaleCheck() {
+    staleCheckTask?.cancel()
+    staleCheckTask = Task { [weak self] in
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .milliseconds(100))
+        guard let self, let last = self.lastResultUptime else { continue }
+        let age = ProcessInfo.processInfo.systemUptime - last
+        self.decisionAgeSeconds = age
+        if age > Self.decisionStaleSeconds, self.decisionState == .ok {
+          self.decisionState = .stale
+        }
+      }
+    }
+  }
+
+  private func resetDecision() {
+    staleCheckTask?.cancel()
+    staleCheckTask = nil
+    lastResultUptime = nil
+    decision = nil
+    decisionState = .noData
+    decisionAgeSeconds = nil
+    decisionGeometry = .default
   }
 
   // MARK: - 2단계: 세션
@@ -232,6 +288,8 @@ final class GlassesStreamManager {
       }
       camera = newCamera
       frameProcessor.reset()
+      resetDecision()
+      startStaleCheck()
       let uploader = frameProcessor.uploader
       Task { await uploader.start() }
       observeStream(newCamera.stream)
@@ -302,6 +360,7 @@ final class GlassesStreamManager {
     streamState = .stopped
     latestFrame = nil
     latestResult = nil
+    resetDecision()
     let uploader = frameProcessor.uploader
     Task { await uploader.stop() }
     upload = FrameUploader.Metrics()
