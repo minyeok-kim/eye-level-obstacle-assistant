@@ -39,8 +39,11 @@ Meta 안경 → iPhone 앱 → 팀 서버  (영상 프레임 전송)
 | `GlassFrameApp/Wearables/GlassesStreamManager.swift` | 안경 세션과 카메라 스트림을 관리하고, 서버 결과를 화면과 진동 처리에 전달 |
 | `GlassFrameApp/Wearables/VestHaptics.swift` | 판단 결과를 진동 명령으로 바꾸고, BLE 연결·전송·재연결을 관리 |
 | `GlassFrameApp/Processing/FrameProcessor.swift` | FPS 계산과 서버 업로더로 프레임 전달 |
-| `GlassFrameApp/Processing/FrameUploader.swift` | 영상을 JPEG로 보내고, 서버의 장애물 탐지와 판단 결과를 읽음 |
-| `GlassFrameApp/Views/ContentView.swift` | 버튼 + 미리보기 한 화면 UI |
+| `GlassFrameApp/Processing/FrameUploader.swift` | 서버(WebSocket) 전송·응답 수신, 서버 위험 판단(decision) 모델, /health 판단 기준 수신 |
+| `GlassFrameApp/Views/ContentView.swift` | 버튼 + 미리보기 한 화면 UI (위험 판단 배너·섹션 포함) |
+| `GlassFrameApp/Views/DetectionOverlayView.swift` | 미리보기 위 박스·거리·판단 표시 |
+| `GlassFrameApp/Views/RiskVisuals.swift` | 경고 단계 색·문구, 위험 판단 배너 |
+| `GlassFrameApp/Views/DecisionMapView.swift` | 회피 판단 창 (위에서 본 판단 그림, 진동 모터, 물체별 판단표) |
 | `GlassFrameApp/Debug/MockGlasses.swift` | 안경 없이 테스트하는 가짜 안경 (DEBUG 빌드만) |
 | `GlassFrameApp/Info.plist` | 앱 설정, DAT SDK 설정 및 블루투스 권한 설명 |
 | `project.yml` | Xcode 프로젝트 정의 (XcodeGen용) |
@@ -82,3 +85,16 @@ DEBUG 빌드에서는 맨 아래 **가짜 안경 연결 (폰 카메라 사용)**
 1. Xcode 실행 로그에서 `[VestHaptics] Capstone-Haptic READY`가 뜨는지 봅니다. 실사용 펌웨어는 분배보드의 0~5번 모듈 6개가 모두 초기화되어야 `READY`를 보냅니다. 지연 분석 화면의 **진동 출력 (ble)** 항목은 현재 **미구현**으로 고정 표시됩니다. BLE 준비 상태는 Xcode 로그에서 확인합니다.
 2. 정면 장애물을 가까이 옮기면서, **서버가 보고한 거리**가 1.2m를 넘는 긴급 구간에서는 2·3번이 계속 울리고, 1.2m 이하에서는 같은 두 모듈이 두 번씩 끊어 울리는지 확인합니다.
 3. 스트리밍 중 조끼 전원을 껐다가 켭니다. 로그에 `READY`가 다시 뜨고 새 장애물 결과에 진동이 재개되는지 확인합니다.
+
+## 서버 위험 판단 표시
+
+위험 판단은 서버(`decision_logic`)가 하고, 앱은 응답의 `decision`을 그대로 보여 줍니다.
+
+- 미리보기 위 **배너**: 경고 단계(경고 없음 / 일반 / 긴급) · 장애물 위치(왼쪽·정면·오른쪽) · 대상 · 진동 모터
+- 박스: 경고 후보는 단계 색, 판단 불가는 회색, 판단 대상은 굵은 테두리 + 라벨에 판단 표시
+- **위험 판단 (서버 decision_logic)** 섹션: 상태, 사유, 진동 명령, 물체별 판단 개수, 서버 판단 시간
+- **회피 판단** 화면 (스트림 섹션 → 회피 판단): 위에서 본 그림. 기준선은 서버 `/health`의 `decision` 값을 쓰고, 못 받으면 기본값(일반 4.0m · 긴급 2.5m)으로 그립니다.
+- 서버 결과가 1초 넘게 끊기면 `끊김 (판단 불가)`로 표시합니다. 끊김은 안전하다는 뜻이 아니며, 마지막 판단은 몇 초 전 결과인지와 함께 남깁니다.
+- 방향은 장애물이 있는 위치이며 피할 방향이 아닙니다.
+
+> 새 파일이 추가됐으므로 받은 뒤 `xcodegen generate`를 다시 실행하세요.
