@@ -24,10 +24,16 @@ constexpr uint8_t kNormalStrength = 60;
 constexpr uint8_t kUrgentStrength = 120;  // Try up to 127 in a separate battery test.
 constexpr uint32_t kOnMs = 300;
 constexpr uint32_t kOffMs = 300;
+constexpr uint32_t kStopPulseMs = 100;
+constexpr uint32_t kStopGapMs = 80;
+constexpr uint32_t kStopCycleMs = 600;
 constexpr uint32_t kMaxLeaseMs = 750;
 constexpr uint32_t kSerialTestMs = 1800;
 
-enum class Pattern : uint8_t { Off, LeftNormal, LeftUrgent, CenterNormal, CenterUrgent, RightNormal, RightUrgent };
+enum class Pattern : uint8_t {
+  Off, LeftNormal, LeftUrgent, LeftStop, CenterNormal, CenterUrgent, CenterStop,
+  RightNormal, RightUrgent, RightStop
+};
 
 struct Command {
   Pattern pattern = Pattern::Off;
@@ -66,7 +72,7 @@ bool parseNumber(std::string_view text, uint32_t& value) {
   return parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size();
 }
 
-// One ASCII GATT write: "LN 42 750", "CN 43 750", "CU 44 750", or "OFF 45".
+// One ASCII GATT write: "LN 42 750", "LU 43 750", "LS 44 750", or "OFF 45".
 bool parseCommand(std::string_view text, Command& command) {
   if (!text.empty() && text.back() == '\n') {
     text.remove_suffix(1);
@@ -87,14 +93,20 @@ bool parseCommand(std::string_view text, Command& command) {
     command.pattern = Pattern::LeftNormal;
   } else if (action == "LU") {
     command.pattern = Pattern::LeftUrgent;
+  } else if (action == "LS") {
+    command.pattern = Pattern::LeftStop;
   } else if (action == "CN") {
     command.pattern = Pattern::CenterNormal;
   } else if (action == "CU") {
     command.pattern = Pattern::CenterUrgent;
+  } else if (action == "CS") {
+    command.pattern = Pattern::CenterStop;
   } else if (action == "RN") {
     command.pattern = Pattern::RightNormal;
   } else if (action == "RU") {
     command.pattern = Pattern::RightUrgent;
+  } else if (action == "RS") {
+    command.pattern = Pattern::RightStop;
   } else {
     return false;
   }
@@ -187,8 +199,13 @@ void applyMotors(uint8_t mask, uint8_t strength) {
   }
 }
 
+bool isStopPattern(Pattern pattern) {
+  return pattern == Pattern::LeftStop || pattern == Pattern::CenterStop || pattern == Pattern::RightStop;
+}
+
 void acceptPattern(Pattern pattern, uint32_t receivedMs, uint32_t validMs) {
-  if (pattern != activePattern || receivedMs - leaseStartMs >= leaseMs) {
+  const bool continuingStop = isStopPattern(pattern) && isStopPattern(activePattern);
+  if ((pattern != activePattern && !continuingStop) || receivedMs - leaseStartMs >= leaseMs) {
     phaseStartMs = receivedMs;
   }
   activePattern = pattern;
@@ -202,7 +219,8 @@ void updateMotors(uint32_t now) {
     applyMotors(0, 0);
     return;
   }
-  const bool urgent = activePattern == Pattern::LeftUrgent ||
+  const bool stop = isStopPattern(activePattern);
+  const bool urgent = stop || activePattern == Pattern::LeftUrgent ||
                       activePattern == Pattern::CenterUrgent ||
                       activePattern == Pattern::RightUrgent;
   if (!urgent && (now - phaseStartMs) % (kOnMs + kOffMs) >= kOnMs) {
@@ -212,12 +230,22 @@ void updateMotors(uint32_t now) {
   uint8_t mask;
   switch (activePattern) {
     case Pattern::LeftNormal: mask = 1u << kLeft1; break;
+    case Pattern::LeftStop:
     case Pattern::LeftUrgent: mask = (1u << kLeft1) | (1u << kLeft2); break;
     case Pattern::CenterNormal: mask = 1u << kCenter1; break;
     case Pattern::CenterUrgent: mask = (1u << kCenter1) | (1u << kCenter2); break;
+    case Pattern::CenterStop: mask = 0; break;
     case Pattern::RightNormal: mask = 1u << kRight1; break;
+    case Pattern::RightStop:
     case Pattern::RightUrgent: mask = (1u << kRight1) | (1u << kRight2); break;
     case Pattern::Off: return;
+  }
+  if (stop) {
+    const uint32_t phase = (now - phaseStartMs) % kStopCycleMs;
+    const uint32_t secondPulse = kStopPulseMs + kStopGapMs;
+    if (phase < kStopPulseMs || (phase >= secondPulse && phase < secondPulse + kStopPulseMs)) {
+      mask |= (1u << kCenter1) | (1u << kCenter2);
+    }
   }
   applyMotors(mask, urgent ? kUrgentStrength : kNormalStrength);
 }
@@ -235,6 +263,9 @@ void checkSerialTest(bool connected) {
       case 'C': acceptPattern(Pattern::CenterUrgent, millis(), kSerialTestMs); break;
       case 'r': acceptPattern(Pattern::RightNormal, millis(), kSerialTestMs); break;
       case 'R': acceptPattern(Pattern::RightUrgent, millis(), kSerialTestMs); break;
+      case '1': acceptPattern(Pattern::LeftStop, millis(), kSerialTestMs); break;
+      case '2': acceptPattern(Pattern::CenterStop, millis(), kSerialTestMs); break;
+      case '3': acceptPattern(Pattern::RightStop, millis(), kSerialTestMs); break;
       case 'x': activePattern = Pattern::Off; break;
     }
   }
@@ -299,7 +330,7 @@ void setup() {
     }
   }
   if (motorsReady) {
-    Serial.println("Ready. USB test at 115200 (BLE disconnected): l/L c/C r/R, x = off.");
+    Serial.println("Ready. USB test at 115200 (BLE disconnected): l/L c/C r/R, 1/2/3 = stop cues, x = off.");
   }
   startBle();
 }
