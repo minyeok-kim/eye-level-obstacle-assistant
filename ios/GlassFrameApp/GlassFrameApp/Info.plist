@@ -76,7 +76,7 @@
 		</dict>
 	</dict>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>Meta AI 안경과 연결하기 위해 필요합니다.</string>
+	<string>Meta 안경의 영상을 받고 조끼에 보행 경고를 보내기 위해 Bluetooth를 사용합니다.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>Meta AI 안경과 연결하기 위해 필요합니다.</string>
 	<key>NSLocalNetworkUsageDescription</key>

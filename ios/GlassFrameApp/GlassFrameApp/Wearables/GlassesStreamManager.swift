@@ -85,8 +85,9 @@ final class GlassesStreamManager {
 
   // MARK: 내부
 
-  /// 프레임 연산 담당. 나중에 PC 전송/진동 연산은 이 클래스에 붙인다.
+  /// 안경 영상의 프레임 처리와 서버 전송을 맡는다.
   @ObservationIgnored let frameProcessor = FrameProcessor()
+  @ObservationIgnored private let vestHaptics = VestHaptics()
 
   @ObservationIgnored private let wearables: WearablesInterface
   @ObservationIgnored private let deviceSelector: AutoDeviceSelector
@@ -123,7 +124,11 @@ final class GlassesStreamManager {
 
   /// 서버 결과를 화면 상태에 반영하고, 화면까지 넘어온 시간을 지연 통계에 더한다.
   private func apply(_ result: DetectionResult) {
+    guard streamState == .streaming,
+      latestResult.map({ $0.frameId < result.frameId }) ?? true
+    else { return }
     latestResult = result
+    vestHaptics.submit(result.decision, receivedAt: result.receivedUptime)
     let uiMs = (ProcessInfo.processInfo.systemUptime - result.receivedUptime) * 1000
     let uploader = frameProcessor.uploader
     let total = result.totalBeforeUiMs
@@ -170,6 +175,7 @@ final class GlassesStreamManager {
   }
 
   private func cleanupSession() {
+    vestHaptics.stop()
     sessionTokens.clear()
     deviceSession = nil
   }
@@ -241,6 +247,7 @@ final class GlassesStreamManager {
   func stopStream() {
     guard let activeCamera = camera else { return }
     streamState = .stopping
+    vestHaptics.stop()
     activeCamera.stop()
   }
 
@@ -257,6 +264,8 @@ final class GlassesStreamManager {
       Task { @MainActor in
         guard let self else { return }
         self.streamState = state
+        if state == .streaming { self.vestHaptics.start() }
+        else { self.vestHaptics.stop() }
         if state == .stopped { self.clearStreamResources() }
       }
     }.store(in: streamTokens)
