@@ -108,6 +108,7 @@ struct DetectionResult: @unchecked Sendable {
   let ageMs: Double
   let processingMs: Double?
   let detections: [Detection]
+  let decision: ServerHapticDecision?
   let server: ServerTiming?
   /// 이 결과가 나온 프레임. 미리보기에서 박스를 정확히 맞춰 그리려고 보관한다.
   let image: UIImage?
@@ -121,6 +122,21 @@ private struct WireResponse: Decodable {
   let processingMs: Double?
   let serverMs: ServerTiming?
   let detections: [Detection]?
+  let decision: ServerHapticDecision?
+
+  private enum CodingKeys: String, CodingKey {
+    case frameId, processingMs, serverMs, detections, decision
+  }
+
+  init(from decoder: any Decoder) throws {
+    let fields = try decoder.container(keyedBy: CodingKeys.self)
+    frameId = try fields.decode(UInt32.self, forKey: .frameId)
+    processingMs = try fields.decodeIfPresent(Double.self, forKey: .processingMs)
+    serverMs = try fields.decodeIfPresent(ServerTiming.self, forKey: .serverMs)
+    detections = try fields.decodeIfPresent([Detection].self, forKey: .detections)
+    // 진동 정보의 형식이 달라도 장애물 감지 결과는 화면에 표시한다.
+    decision = try? fields.decodeIfPresent(ServerHapticDecision.self, forKey: .decision)
+  }
 }
 
 // MARK: - 업로더
@@ -473,6 +489,7 @@ actor FrameUploader {
         ageMs: rttMs,
         processingMs: response.processingMs,
         detections: detections,
+        decision: response.decision,
         server: response.serverMs,
         image: entry.image,
         receivedUptime: now,
