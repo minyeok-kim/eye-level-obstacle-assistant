@@ -279,7 +279,10 @@ final class VestHaptics: NSObject, @preconcurrency CBCentralManagerDelegate,
   ) {
     guard active, vest === peripheral, characteristic.uuid == Self.statusID else { return }
     guard error == nil, characteristic.value == Data("READY".utf8) else {
-      fail("조끼 준비 오류")
+      // 원인을 화면에서 바로 볼 수 있게 읽은 값과 오류를 함께 남긴다
+      let value = characteristic.value.map { String(decoding: $0, as: UTF8.self) } ?? "없음"
+      let reason = error.map { " / 오류: \($0.localizedDescription)" } ?? ""
+      fail("조끼 준비 오류 (읽은 값: \(value)\(reason))")
       return
     }
     ready = true
