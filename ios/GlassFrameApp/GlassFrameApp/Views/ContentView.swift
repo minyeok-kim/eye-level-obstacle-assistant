@@ -184,6 +184,10 @@ struct ContentView: View {
 
       LabeledContent("스트림 상태", value: stream.streamStateText)
 
+      LabeledContent("조끼") {
+        Text(stream.vestStatus.text).foregroundStyle(vestColor)
+      }
+
       NavigationLink("지연 측정 화면 (안경 → 폰)") {
         LatencyClockView(stream: stream)
       }
@@ -202,6 +206,15 @@ struct ContentView: View {
         }
         .disabled(!stream.isSessionStarted)
       }
+    }
+  }
+
+  private var vestColor: Color {
+    switch stream.vestStatus {
+    case .ready: RiskVisuals.offColor
+    case .bluetoothOff, .unauthorized, .error: RiskVisuals.urgentColor
+    case .idle: Color.secondary
+    case .searching, .connecting: RiskVisuals.normalColor
     }
   }
 

@@ -26,6 +26,33 @@ extension Decision {
   }
 }
 
+/// 조끼 연결 상태 (화면 표시용)
+enum VestStatus: Equatable, Sendable {
+  /// 스트림을 시작하기 전. 아직 연결하지 않는다
+  case idle
+  /// 조끼를 찾는 중 (재연결 포함)
+  case searching
+  /// 조끼를 찾아 연결·확인하는 중
+  case connecting
+  /// 명령을 보낼 수 있음
+  case ready
+  case bluetoothOff
+  case unauthorized
+  case error(String)
+
+  var text: String {
+    switch self {
+    case .idle: "대기 (스트림 시작 시 연결)"
+    case .searching: "찾는 중"
+    case .connecting: "연결 중"
+    case .ready: "준비됨"
+    case .bluetoothOff: "오류: 블루투스가 꺼져 있음"
+    case .unauthorized: "오류: 블루투스 권한 없음"
+    case .error(let message): "오류: \(message)"
+    }
+  }
+}
+
 @MainActor
 final class VestHaptics: NSObject, @preconcurrency CBCentralManagerDelegate,
   @preconcurrency CBPeripheralDelegate
@@ -51,9 +78,16 @@ final class VestHaptics: NSObject, @preconcurrency CBCentralManagerDelegate,
   private var sequence: UInt32 = 0
   private var pending: Write?
 
+  /// 연결 상태가 바뀔 때마다 호출된다 (메인 스레드)
+  var onStatusChange: (@MainActor (VestStatus) -> Void)?
+  private(set) var status: VestStatus = .idle {
+    didSet { if status != oldValue { onStatusChange?(status) } }
+  }
+
   func start() {
     guard !active else { return }
     active = true
+    status = .searching
     if let central {
       centralManagerDidUpdateState(central)
     } else {
@@ -64,6 +98,7 @@ final class VestHaptics: NSObject, @preconcurrency CBCentralManagerDelegate,
   func stop() {
     guard active else { return }
     active = false
+    status = .idle
     clearWrites()
     if let central, central.state == .poweredOn {
       central.stopScan()
@@ -131,6 +166,7 @@ final class VestHaptics: NSObject, @preconcurrency CBCentralManagerDelegate,
 
   private func reconnectAfterWriteFailure(_ message: String) {
     NSLog("[VestHaptics] %@. 다시 연결합니다.", message)
+    status = .searching
     clearWrites()
     guard let central, central.state == .poweredOn else {
       vest = nil
@@ -152,16 +188,23 @@ final class VestHaptics: NSObject, @preconcurrency CBCentralManagerDelegate,
   private func fail(_ message: String) {
     NSLog("[VestHaptics] %@", message)
     stop()
+    status = .error(message)
   }
 
   func centralManagerDidUpdateState(_ central: CBCentralManager) {
     guard active else { return }
     switch central.state {
     case .poweredOn:
+      status = .searching
       scan(central)
+    case .unauthorized:
+      clearWrites()
+      vest = nil
+      status = .unauthorized
     default:
       clearWrites()
       vest = nil
+      status = .bluetoothOff
     }
   }
 
@@ -171,6 +214,7 @@ final class VestHaptics: NSObject, @preconcurrency CBCentralManagerDelegate,
   ) {
     guard active, vest == nil else { return }
     vest = peripheral
+    status = .connecting
     central.stopScan()
     central.connect(peripheral, options: nil)
   }
@@ -191,6 +235,7 @@ final class VestHaptics: NSObject, @preconcurrency CBCentralManagerDelegate,
     guard vest === peripheral else { return }
     vest = nil
     clearWrites()
+    if active { status = .searching }
     scan(central)
   }
 
@@ -200,6 +245,7 @@ final class VestHaptics: NSObject, @preconcurrency CBCentralManagerDelegate,
     guard vest === peripheral else { return }
     vest = nil
     clearWrites()
+    if active { status = .searching }
     scan(central)
   }
 
@@ -237,6 +283,7 @@ final class VestHaptics: NSObject, @preconcurrency CBCentralManagerDelegate,
       return
     }
     ready = true
+    status = .ready
     NSLog("[VestHaptics] Capstone-Haptic READY")
   }
 

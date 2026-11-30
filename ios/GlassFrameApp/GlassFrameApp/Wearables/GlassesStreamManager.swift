@@ -67,6 +67,8 @@ final class GlassesStreamManager {
   private(set) var decisionGeometry = DecisionGeometry.default
   /// 마지막 결과를 받은 지 얼마나 지났는지 (초). 결과가 없으면 nil. 끊김 표시용.
   private(set) var decisionAgeSeconds: Double?
+  /// 조끼 연결 상태 (찾는 중 / 연결 중 / 준비됨 / 오류)
+  private(set) var vestStatus: VestStatus = .idle
   var errorMessage: String?
   /// 카메라 권한이 없을 때 "Meta AI 앱으로 이동할까요?" 확인창을 띄우기 위한 플래그
   var showCameraPermissionPrompt = false
@@ -130,6 +132,10 @@ final class GlassesStreamManager {
       for await deviceId in self.deviceSelector.activeDeviceStream() {
         self.hasActiveDevice = deviceId != nil
       }
+    }
+
+    vestHaptics.onStatusChange = { [weak self] status in
+      self?.vestStatus = status
     }
 
     let uploader = frameProcessor.uploader
