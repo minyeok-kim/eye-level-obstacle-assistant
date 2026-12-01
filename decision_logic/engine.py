@@ -7,7 +7,7 @@ import time
 from .camera import CameraCalibration
 
 CLASSES = {0: "person", 1: "bicycle", 3: "motorcycle"}
-RANK = {"off": 0, "normal": 1, "urgent": 2}
+RANK = {"off": 0, "preview": 1, "normal": 2, "urgent": 3, "stop": 4}
 MOTORS = {"left": ("L1", "L2"), "center": ("C1", "C2"), "right": ("R1", "R2")}
 
 
@@ -21,15 +21,15 @@ def integer(value):
 
 @dataclass(frozen=True)
 class DecisionConfig:
-    # 수치를 호출부에서 지정한다. 실험으로 검증된 기본 경고 거리는 아직 없다.
-    normal_distance_m: float
-    urgent_distance_m: float
-    distance_kind: str
+    # 조끼 시연용 기본 거리. 서버에서 사용하는 거리 정의가 다르면 distance_kind를 지정한다.
+    normal_distance_m: float = 3.0
+    urgent_distance_m: float = 2.0
+    distance_kind: str = "z"
     user_width_m: float = 0.8
     side_margin_m: float = 0.1
     # 충돌 후보 폭과 별개: 이 중앙 띠를 가로막으면 center 신호.
     center_half_width_m: float = 0.1
-    release_distance_margin_m: float = 0.2
+    release_distance_margin_m: float = 0.1
     release_path_margin_m: float = 0.05
     direction_hysteresis_m: float = 0.03
     target_switch_margin_m: float = 0.2
@@ -39,14 +39,17 @@ class DecisionConfig:
     max_source_age_ms: float = 500.0
     min_confidence: float = 0.4
     max_valid_distance_m: float = 30.0
+    preview_distance_m: float = 4.0
+    stop_distance_m: float = 1.2
 
     def __post_init__(self):
         vals = asdict(self)
         numeric = [v for k, v in vals.items() if k != "distance_kind"]
         if not all(number(v) for v in numeric):
             raise ValueError("설정값은 유한한 수여야 합니다.")
-        if not 0 < self.urgent_distance_m < self.normal_distance_m <= self.max_valid_distance_m:
-            raise ValueError("0 < 긴급 거리 < 일반 거리 <= 유효 최대 거리가 필요합니다.")
+        if not (0 < self.stop_distance_m < self.urgent_distance_m < self.normal_distance_m
+                < self.preview_distance_m <= self.max_valid_distance_m):
+            raise ValueError("0 < 정지 < 긴급 < 일반 < 예고 <= 유효 최대 거리 순서가 필요합니다.")
         if self.distance_kind not in ("z", "range"):
             raise ValueError("거리 정의를 'z' 또는 'range'로 명시하세요.")
         if self.user_width_m <= 0 or self.center_half_width_m <= 0:
@@ -242,13 +245,8 @@ class DecisionEngine:
         if not overlap:
             return reject("outside_path", excluded=True, resolved=is_previous)
 
-        urgent = self.config.urgent_distance_m
-        normal = self.config.normal_distance_m
-        if is_previous:
-            if self._active.level == "urgent":
-                urgent += self.config.release_distance_margin_m
-            normal += self.config.release_distance_margin_m
-        level = "urgent" if distance <= urgent else "normal" if distance <= normal else "off"
+        previous_level = self._active.level if is_previous else "off"
+        level = self._warning_level(distance, previous_level)
         if level == "off":
             detail.update(status="watch", reason="beyond_warning_distance", level=level)
             return detail, None, is_previous
@@ -261,6 +259,21 @@ class DecisionEngine:
         detail.update(status="candidate", reason=candidate.reason, level=level, direction=direction,
                       eye_level_confirmed=d.get("eye_level") is True)
         return detail, candidate, False
+
+    def _warning_level(self, distance, previous_level):
+        if distance > self.config.preview_distance_m:
+            return "off"
+        previous_rank = RANK[previous_level]
+        for level, entry in (
+            ("stop", self.config.stop_distance_m),
+            ("urgent", self.config.urgent_distance_m),
+            ("normal", self.config.normal_distance_m),
+        ):
+            # 같은 대상이 멀어질 때만 더 낮은 단계로 내려가기 위한 여유를 적용한다.
+            margin = self.config.release_distance_margin_m if previous_rank >= RANK[level] else 0
+            if distance <= entry + margin:
+                return level
+        return "preview"
 
     def _expire(self, now):
         if self._last_good_at is not None and now-self._last_good_at >= self.config.stale_after_s:
@@ -280,7 +293,7 @@ class DecisionEngine:
         return self._emit(now, "degraded", reason)
 
     def tick(self, *, now=None):
-        """새 프레임이 없어도 주기적으로 호출: 입력 중단·대상 유실 시 정지 명령."""
+        """새 프레임이 없어도 주기적으로 호출: 입력 중단·대상 유실 시 경고 해제."""
         now = self._now(now)
         status = self._expire(now)
         if status is None:
@@ -300,7 +313,8 @@ class DecisionEngine:
             lease = min(lease, max(0, int((self.config.stale_after_s-(now-self._last_good_at))*1000)))
         if target and self._holding_missing and self._last_seen_at is not None:
             lease = min(lease, max(0, int((self.config.missing_hold_s-(now-self._last_seen_at))*1000)))
-        motors = list(MOTORS[direction][:2 if level == "urgent" else 1]) if target else []
+        motor_direction = "center" if level == "stop" else direction
+        motors = list(MOTORS[motor_direction]) if target else []
         return {
             "session_id": self.session_id,
             "frame_id": self.last_frame_id,
