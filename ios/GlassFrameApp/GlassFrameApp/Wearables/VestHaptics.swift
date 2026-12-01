@@ -2,22 +2,11 @@ import CoreBluetooth
 import Foundation
 
 struct ServerHapticDecision: Decodable, Sendable {
-  struct Target: Decodable, Sendable {
-    let distanceM: Double?
-  }
-
-  private static let stopDistanceM = 1.2
   let status: String
   let command: ServerHapticCommand?
-  let target: Target?
 
   var currentCommand: ServerHapticCommand? {
     status == "ok" || status == "held_missing" ? command : nil
-  }
-
-  var action: String? {
-    let distance = target?.distanceM ?? .infinity
-    return currentCommand?.action(shouldStop: distance > 0 && distance <= Self.stopDistanceM)
   }
 }
 
@@ -26,17 +15,22 @@ struct ServerHapticCommand: Decodable, Sendable {
   let level: String
   let validForMs: Int
 
-  func action(shouldStop: Bool) -> String? {
-    guard level == "normal" || level == "urgent", let direction else { return nil }
-    let side: String
-    switch direction {
-    case "left": side = "L"
-    case "center": side = "C"
-    case "right": side = "R"
+  var vestAction: String? {
+    if level == "stop" { return "CS" }
+    let stage: String
+    switch level {
+    case "preview": stage = "P"
+    case "normal": stage = "N"
+    case "urgent": stage = "U"
     default: return nil
     }
-    if level == "urgent" && shouldStop { return side + "S" }
-    return side + (level == "urgent" ? "U" : "N")
+    guard let direction else { return nil }
+    switch direction {
+    case "left": return "L" + stage
+    case "center": return "C" + stage
+    case "right": return "R" + stage
+    default: return nil
+    }
   }
 }
 
@@ -94,7 +88,8 @@ final class VestHaptics: NSObject, @preconcurrency CBCentralManagerDelegate,
 
   func submit(_ decision: ServerHapticDecision?, receivedAt: TimeInterval) {
     guard active, ready else { return }
-    if let command = decision?.currentCommand, let action = decision?.action, command.validForMs > 0 {
+    // The server chooses the stage. The app sends that stage with its remaining validity.
+    if let command = decision?.currentCommand, let action = command.vestAction, command.validForMs > 0 {
       let duration = Double(min(command.validForMs, Self.maxValidMs)) / 1000
       pending = Write(action: action, deadline: receivedAt + duration)
     } else {

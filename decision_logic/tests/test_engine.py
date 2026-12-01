@@ -6,8 +6,7 @@ from decision_logic import CameraCalibration, DecisionConfig, DecisionEngine
 
 
 def config(**overrides):
-    return DecisionConfig(**(dict(normal_distance_m=4.0, urgent_distance_m=2.5,
-                                 distance_kind="z") | overrides))
+    return DecisionConfig(**overrides)
 
 
 def camera(**overrides):
@@ -32,11 +31,13 @@ class DecisionTests(unittest.TestCase):
     def setUp(self):
         self.engine = DecisionEngine(config(), camera())
 
-    def test_first_frame_close_object_is_immediately_urgent_without_speed_or_id(self):
-        obj = detection(1.0)
+    def test_first_frame_close_object_stops_without_speed_or_id(self):
+        obj = detection(1.0, xspan=(0.2, 0.4))
         del obj["track_id"]
         out = self.engine.update(frame(0, obj), now=0)
-        self.assertEqual(out["command"]["level"], "urgent")
+        self.assertEqual(out["target"]["direction"], "right")
+        self.assertEqual(out["command"]["level"], "stop")
+        self.assertEqual(out["command"]["direction"], "right")
         self.assertEqual(out["command"]["motors"], ["C1", "C2"])
 
     def test_original_image_dimensions_can_be_supplied_without_payload_dimensions(self):
@@ -47,7 +48,7 @@ class DecisionTests(unittest.TestCase):
         out = self.engine.update(frame(0, detection()), now=0)
         self.assertEqual(out["target"]["distance_m"], 3.0)
         out = self.engine.update(frame(1, detection(distance_m=1.2)), now=0.1)
-        self.assertEqual(out["command"]["level"], "urgent")
+        self.assertEqual(out["command"]["level"], "stop")
 
     def test_body_corridor_and_direction_have_separate_boundaries(self):
         for span, expected in [((-0.6, -0.3), "left"), ((-0.2, 0.2), "center"), ((0.3, 0.6), "right")]:
@@ -65,20 +66,25 @@ class DecisionTests(unittest.TestCase):
         out = self.engine.update(frame(0, detection(3, xspan=(0.45, 0.85))), now=0)
         self.assertEqual(out["command"]["direction"], "right")
         self.assertEqual(out["command"]["level"], "normal")
+        self.assertEqual(out["command"]["motors"], ["R1", "R2"])
 
     def test_wide_object_covering_center_is_center(self):
         out = self.engine.update(frame(0, detection(2, xspan=(-0.8, 0.8))), now=0)
         self.assertEqual(out["command"]["direction"], "center")
 
-    def test_urgent_and_normal_distance_hysteresis(self):
-        self.assertEqual(self.engine.update(frame(0, detection(2.4)), now=0)["command"]["level"], "urgent")
-        self.assertEqual(self.engine.update(frame(1, detection(2.6)), now=0.1)["command"]["level"], "urgent")
-        self.assertEqual(self.engine.update(frame(2, detection(2.8)), now=0.2)["command"]["level"], "normal")
-        self.assertEqual(self.engine.update(frame(3, detection(4.1)), now=0.3)["command"]["level"], "normal")
-        self.assertEqual(self.engine.update(frame(4, detection(4.3)), now=0.4)["command"]["level"], "off")
+    def test_warning_distance_hysteresis(self):
+        distances = ((1.2, "stop"), (1.29, "stop"), (1.31, "urgent"),
+                     (2.09, "urgent"), (2.11, "normal"), (3.09, "normal"),
+                     (3.11, "preview"), (4.01, "off"))
+        for fid, (distance, expected) in enumerate(distances):
+            with self.subTest(distance=distance):
+                result = self.engine.update(frame(fid, detection(distance)), now=fid * 0.1)
+                self.assertEqual(result["command"]["level"], expected)
 
     def test_trial_warning_boundaries_are_inclusive_on_first_observation(self):
-        for distance, expected in ((4.01, "off"), (4.0, "normal"), (2.51, "normal"), (2.5, "urgent")):
+        boundaries = ((4.01, "off"), (4.0, "preview"), (3.01, "preview"), (3.0, "normal"),
+                      (2.01, "normal"), (2.0, "urgent"), (1.21, "urgent"), (1.2, "stop"))
+        for distance, expected in boundaries:
             with self.subTest(distance=distance):
                 engine = DecisionEngine(config(), camera())
                 out = engine.update(frame(0, detection(distance)), now=0)
@@ -181,7 +187,7 @@ class DecisionTests(unittest.TestCase):
 
     def test_invalid_threshold_configuration_rejected(self):
         with self.assertRaises(ValueError):
-            config(urgent_distance_m=4)
+            config(urgent_distance_m=3)
 
 
 class CameraTests(unittest.TestCase):
@@ -199,7 +205,7 @@ class CameraTests(unittest.TestCase):
         self.assertLess(range_span[1], z_span[1])
 
     def test_supplied_glasses_calibration_inverse_reprojection(self):
-        path = Path(__file__).resolve().parents[2]/"eye-level-obstacle-assistant-main/depth/da3_metric/calib/intrinsics.json"
+        path = Path(__file__).resolve().parents[2] / "server/depth/da3_metric/calib/intrinsics_low_360x640.json"
         if not path.exists():
             self.skipTest("팀원 폴더가 없는 다른 컴퓨터에서는 독립 시험만 실행")
         cam = CameraCalibration.from_json(path)
