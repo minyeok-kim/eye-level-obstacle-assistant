@@ -8,10 +8,12 @@ decision_logic 위치: app_server와 같은 폴더 안 (server/decision_logic)
   (__init__.py, engine.py, camera.py, README.md) 내용 그대로 복사한 것이다. 원본이 바뀌면 다시 복사한다.
   다른 곳에 두려면 환경 변수 DECISION_LOGIC_DIR에 decision_logic 폴더가 들어 있는 상위 폴더를 지정한다.
 
-설정 (환경 변수, 기본값은 decision_logic README의 초기 실험 설정)
+설정 (환경 변수, 기본값은 DecisionConfig의 조끼 시험 설정)
   DECISION_ENABLED=1        0이면 판단하지 않는다 (응답에 decision 없음)
-  DECISION_NORMAL_M=4.0     일반 경고 거리
-  DECISION_URGENT_M=2.5     긴급 경고 거리
+  DECISION_PREVIEW_M=4.0    예고 거리
+  DECISION_NORMAL_M=3.0     일반 경고 거리
+  DECISION_URGENT_M=2.0     긴급 경고 거리
+  DECISION_STOP_M=1.2       정지 신호 거리
   DECISION_DISTANCE_KIND=z  depth_median은 DA3 깊이 맵(카메라 정면 방향 거리 Z)의 중앙값이므로 z
 """
 import logging
@@ -48,10 +50,13 @@ class Decider:
 
     def __init__(self, calib_dir):
         dl, self.source = _import_decision_logic()
+        defaults = dl.DecisionConfig()
         self.config = dl.DecisionConfig(
-            normal_distance_m=_env_float("DECISION_NORMAL_M", 4.0),
-            urgent_distance_m=_env_float("DECISION_URGENT_M", 2.5),
-            distance_kind=os.environ.get("DECISION_DISTANCE_KIND", "z"),
+            preview_distance_m=_env_float("DECISION_PREVIEW_M", defaults.preview_distance_m),
+            normal_distance_m=_env_float("DECISION_NORMAL_M", defaults.normal_distance_m),
+            urgent_distance_m=_env_float("DECISION_URGENT_M", defaults.urgent_distance_m),
+            stop_distance_m=_env_float("DECISION_STOP_M", defaults.stop_distance_m),
+            distance_kind=os.environ.get("DECISION_DISTANCE_KIND", defaults.distance_kind),
         )
         # 해상도별 카메라 보정 (DA3 거리 계산과 같은 파일)
         self.cameras = {}
@@ -64,8 +69,9 @@ class Decider:
             log.warning("판단용 캘리브레이션이 없습니다 (%s). 모든 물체가 '판단 불가'로 나옵니다.", calib_dir)
         self.engine = dl.DecisionEngine(self.config, None)
         self._session = 0
-        log.info("판단 엔진: %s (일반 %.1fm, 긴급 %.1fm, 거리=%s, 보정 %s)", self.source,
-                 self.config.normal_distance_m, self.config.urgent_distance_m, self.config.distance_kind,
+        log.info("판단 엔진: %s (예고 %.1fm, 일반 %.1fm, 긴급 %.1fm, 정지 %.1fm, 거리=%s, 보정 %s)", self.source,
+                 self.config.preview_distance_m, self.config.normal_distance_m,
+                 self.config.urgent_distance_m, self.config.stop_distance_m, self.config.distance_kind,
                  ", ".join(f"{w}x{h}" for w, h in self.cameras) or "없음")
 
     def reset(self):
@@ -85,7 +91,8 @@ class Decider:
         """/health와 시연 meta.json에 나가는 판단 설정. 앱의 [회피 판단] 창과 시연 영상의 그림이 이 값으로 그려진다."""
         c = self.config
         return {"enabled": True, "source": self.source,
-                "normal_m": c.normal_distance_m, "urgent_m": c.urgent_distance_m,
+                "preview_m": c.preview_distance_m, "normal_m": c.normal_distance_m,
+                "urgent_m": c.urgent_distance_m, "stop_m": c.stop_distance_m,
                 "distance_kind": c.distance_kind,
                 # 진행 경로 반폭 = 몸 폭/2 + 좌우 여유 (이 범위와 겹치는 물체만 경고 후보)
                 "path_half_width_m": c.user_width_m / 2 + c.side_margin_m,
