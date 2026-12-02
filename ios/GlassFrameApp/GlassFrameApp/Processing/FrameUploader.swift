@@ -158,14 +158,16 @@ struct Decision: Decodable, Sendable {
 /// 서버 판단 설정 (/health의 decision 항목). [회피 판단] 창의 그림 기준선이다.
 /// 서버에서 못 받으면 decision_logic 기본값(DEFAULT)으로 그린다.
 struct DecisionGeometry: Sendable, Equatable {
-  var normalM: Double = 4.0
-  var urgentM: Double = 2.5
+  var previewM: Double = 4.0
+  var normalM: Double = 3.0
+  var urgentM: Double = 2.0
+  var stopM: Double = 1.2
   /// 진행 경로 반폭 = 몸 폭/2 + 좌우 여유
   var pathHalfWidthM: Double = 0.5
   /// 이 띠를 가로막으면 정면(center)
   var centerHalfWidthM: Double = 0.1
   /// 경고 중인 대상은 이만큼 더 멀어져야 해제
-  var releaseDistanceM: Double = 0.2
+  var releaseDistanceM: Double = 0.1
   var fromServer = false
 
   static let `default` = DecisionGeometry()
@@ -179,8 +181,10 @@ struct DecisionGeometry: Sendable, Equatable {
     func number(_ key: String) -> Double? { (d[key] as? NSNumber)?.doubleValue }
     let def = DecisionGeometry.default
     return DecisionGeometry(
+      previewM: number("preview_m") ?? def.previewM,
       normalM: number("normal_m") ?? def.normalM,
       urgentM: number("urgent_m") ?? def.urgentM,
+      stopM: number("stop_m") ?? def.stopM,
       pathHalfWidthM: number("path_half_width_m") ?? def.pathHalfWidthM,
       centerHalfWidthM: number("center_half_width_m") ?? def.centerHalfWidthM,
       releaseDistanceM: number("release_distance_margin_m") ?? def.releaseDistanceM,

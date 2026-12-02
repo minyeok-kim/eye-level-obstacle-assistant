@@ -5,9 +5,9 @@
 //   아래 가운데 = 사용자, 위쪽 = 앞. 가로 = 몸 중심 기준 좌우 위치(m, 오른쪽 +), 세로 = 앞쪽 거리(m)
 //   가운데 띠   = 진행 경로 (몸 폭 + 좌우 여유). 이 띠와 겹치는 물체만 경고 후보가 된다.
 //   점선        = 정면 구간. 물체가 이 띠를 가로막으면 방향 "정면"
-//   가로선      = 긴급·일반 경고 거리
+//   가로선      = 정지·긴급·일반·예고 거리
 //   막대        = 물체 하나의 좌우 범위 (서버가 박스·거리·캘리브레이션으로 계산한 lateral_min~max)
-//   아래 6칸    = 진동 모터 (L1 L2 / C1 C2 / R1 R2). 일반 경고 1개, 긴급 경고 2개
+//   아래 6칸    = 진동 모터 (L1 L2 / C1 C2 / R1 R2). 예고·일반·긴급은 해당 방향 모터 2개, 정지는 정면 모터 2개
 // 기준선 값은 서버 /health의 판단 설정을 쓴다 (못 받으면 decision_logic 기본값).
 //
 
@@ -88,7 +88,7 @@ struct DecisionMapView: View {
         ObjectTable(decision: decision, detections: detections)
 
         Text(
-          "기준: 일반 경고 \(fmt(geo.normalM))m · 긴급 경고 \(fmt(geo.urgentM))m 이하, 진행 경로 ±\(fmt(geo.pathHalfWidthM))m, 정면 구간 ±\(fmt(geo.centerHalfWidthM))m "
+          "기준: 예고 \(fmt(geo.previewM))m · 일반 \(fmt(geo.normalM))m · 긴급 \(fmt(geo.urgentM))m · 정지 \(fmt(geo.stopM))m 이하, 진행 경로 ±\(fmt(geo.pathHalfWidthM))m, 정면 구간 ±\(fmt(geo.centerHalfWidthM))m "
             + (geo.fromServer ? "(서버 설정)" : "(기본값 · 서버 설정을 아직 못 받음)")
         )
         .font(.caption)
@@ -121,7 +121,7 @@ private struct DecisionMap: View {
 
   var body: some View {
     Canvas { ctx, size in
-      let yMax = max(6.0, geo.normalM + 2.0)
+      let yMax = max(6.0, geo.previewM + 2.0)
       let left: CGFloat = 40
       let right = size.width - 16
       let top: CGFloat = 28
@@ -150,11 +150,13 @@ private struct DecisionMap: View {
           at: at, anchor: .topLeading)
       }
 
-      // 진행 경로 구역: 긴급(빨강) · 일반(주황) · 그 너머(회색)
+      // 진행 경로 구역: 정지(진한 빨강) · 긴급(빨강) · 일반(주황) · 예고(노랑) · 그 너머(회색)
       let half = geo.pathHalfWidthM
-      zone(px(-half), py(geo.urgentM), px(half), py(0), RiskVisuals.urgentColor.opacity(0.25))
+      zone(px(-half), py(geo.stopM), px(half), py(0), RiskVisuals.stopColor.opacity(0.35))
+      zone(px(-half), py(geo.urgentM), px(half), py(geo.stopM), RiskVisuals.urgentColor.opacity(0.25))
       zone(px(-half), py(geo.normalM), px(half), py(geo.urgentM), RiskVisuals.normalColor.opacity(0.25))
-      zone(px(-half), py(yMax), px(half), py(geo.normalM), Color.white.opacity(0.06))
+      zone(px(-half), py(geo.previewM), px(half), py(geo.normalM), RiskVisuals.previewColor.opacity(0.2))
+      zone(px(-half), py(yMax), px(half), py(geo.previewM), Color.white.opacity(0.06))
 
       // 1m 격자
       for z in 0...Int(yMax) {
@@ -177,12 +179,15 @@ private struct DecisionMap: View {
       }
 
       // 경고 거리
-      let thresholds: [(Double, String)] = [(geo.urgentM, "urgent"), (geo.normalM, "normal")]
+      let thresholds: [(Double, String)] = [
+        (geo.stopM, "stop"), (geo.urgentM, "urgent"), (geo.normalM, "normal"),
+        (geo.previewM, "preview"),
+      ]
       for (z, lvl) in thresholds {
         let c = RiskVisuals.levelColor(lvl)
         line(CGPoint(x: left, y: py(z)), CGPoint(x: right, y: py(z)), c, 2)
         label(
-          "\(lvl == "urgent" ? "긴급" : "일반") \(fmt(z))m",
+          "\(RiskVisuals.levelText(lvl).replacingOccurrences(of: " 경고", with: "")) \(fmt(z))m",
           CGPoint(x: px(half) + 6, y: py(z) - 17), size: 12, c, bold: true)
       }
 

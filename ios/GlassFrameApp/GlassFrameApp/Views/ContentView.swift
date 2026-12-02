@@ -125,7 +125,7 @@ struct ContentView: View {
           .foregroundStyle(.secondary)
       }
       Text(
-        "기준은 서버 decision_logic 설정입니다 (기본: 일반 4.0m · 긴급 2.5m 이하, 진행 경로 = 몸 폭 0.8m + 좌우 여유 0.1m, 중앙 구간 ±0.1m). 서버 /health의 decision 항목에서 실제 값을 확인할 수 있습니다. 방향은 장애물이 있는 위치이며 피할 방향이 아닙니다."
+        "기준은 서버 decision_logic 설정입니다 (기본: 예고 4.0m · 일반 3.0m · 긴급 2.0m · 정지 1.2m 이하, 진행 경로 = 몸 폭 0.8m + 좌우 여유 0.1m, 중앙 구간 ±0.1m). 서버 /health의 decision 항목에서 실제 값을 확인할 수 있습니다. 방향은 장애물이 있는 위치이며 피할 방향이 아닙니다."
       )
       .font(.caption)
       .foregroundStyle(.secondary)

@@ -3,7 +3,7 @@
 //
 // 서버 위험 판단(decision_logic 결과)을 화면에 보여 주는 공통 요소: 단계 색, 문구, 미리보기 위 배너.
 // 판단은 서버가 하고, 앱은 받은 값을 그대로 보여 주기만 한다.
-//   level     : off(경고 없음) / normal(일반 경고) / urgent(긴급 경고)
+//   level     : off(경고 없음) / preview(예고) / normal(일반 경고) / urgent(긴급 경고) / stop(정지)
 //   direction : left / center / right = 장애물이 있는 위치 (피할 방향이 아님)
 //
 
@@ -22,24 +22,30 @@ extension Color {
 enum RiskVisuals {
   /// 판단할 수 없는 상태(결과 없음·끊김·판단 불가)의 색
   static let unknownColor = Color(hex: 0x6B7280)
+  static let stopColor = Color(hex: 0x7F1D1D)
   static let urgentColor = Color(hex: 0xDC2626)
   static let normalColor = Color(hex: 0xF97316)
+  static let previewColor = Color(hex: 0xEAB308)
   static let offColor = Color(hex: 0x16A34A)
   static let watchColor = Color(hex: 0x2563EB)
   static let excludedColor = Color(hex: 0xA1A1AA)
 
   static func levelColor(_ level: String?) -> Color {
     switch level {
+    case "stop": stopColor
     case "urgent": urgentColor
     case "normal": normalColor
+    case "preview": previewColor
     default: offColor
     }
   }
 
   static func levelText(_ level: String?) -> String {
     switch level {
+    case "stop": "정지"
     case "urgent": "긴급 경고"
     case "normal": "일반 경고"
+    case "preview": "예고"
     default: "경고 없음"
     }
   }
@@ -111,7 +117,13 @@ enum RiskVisuals {
   static func objectTag(_ o: DecisionObject?) -> String {
     guard let o else { return "" }
     switch o.status {
-    case "candidate": return o.level == "urgent" ? "긴급" : "일반"
+    case "candidate":
+      switch o.level {
+      case "stop": return "정지"
+      case "urgent": return "긴급"
+      case "preview": return "예고"
+      default: return "일반"
+      }
     case "watch": return "관찰"
     case "excluded": return o.reason == "outside_path" ? "경로 밖" : ""
     default: return "판단 불가"
