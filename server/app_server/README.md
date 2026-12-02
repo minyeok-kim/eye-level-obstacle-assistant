@@ -16,6 +16,7 @@
 거리 계산에는 `../depth/da3_metric/`(`da3_utils.py`, `calib/`)이 같이 있어야 합니다.
 위험 판단에는 `../decision_logic/`(`engine.py`, `camera.py`)이 같이 있어야 합니다. 레포 최상위 `decision_logic`(팀원 원본)에서 서버가 쓰는 파일만 그대로 복사한 것입니다.
 없으면 서버는 판단 없이(`decision`은 `null`) 탐지·거리만 보내고 이유를 로그에 남깁니다.
+서버 이전 설정에 `DECISION_NORMAL_M=4.0` 또는 `DECISION_URGENT_M=2.5`를 지정했다면 제거하거나 새 값으로 갱신합니다. 재시작 후 `/health`에서 `decision.enabled`와 네 거리값을 확인합니다.
 
 ## 설치와 실행 (서버 PC, 한 번만)
 
@@ -58,7 +59,7 @@ PIPELINE_MODE=stub uvicorn server:app --host 0.0.0.0 --port 8000
   ],
   "decision": {
     "status": "ok", "reason": "distance_threshold",
-    "target": {"track_id": 3, "class_id": 0, "distance_m": 2.4, "level": "urgent", "direction": "center", ...},
+    "target": {"track_id": 3, "class_id": 0, "distance_m": 1.8, "level": "urgent", "direction": "center", ...},
     "objects": [{"index": 0, "status": "candidate", "level": "urgent", "direction": "center", "path_overlap": true, ...}],
     "command": {"direction": "center", "level": "urgent", "motors": ["C1", "C2"], "changed": true, "valid_for_ms": 300, ...}
   }
@@ -72,7 +73,7 @@ PIPELINE_MODE=stub uvicorn server:app --host 0.0.0.0 --port 8000
 - `decision`: `decision_logic`의 `DecisionEngine.update()` 결과 그대로. 규칙은 `decision_logic/README.md` 참고
   - 판단 설정(경고 거리, 진행 경로 반폭 `path_half_width_m`, 정면 구간 `center_half_width_m`)은 `/health`의 `decision`에 나온다. 앱 [회피 판단] 창은 연결할 때 이 값을 받아 그림 기준선으로 쓴다
   - `objects[i]`는 `detections[i]`에 대한 판단 (`candidate` 경고 후보 / `watch` 경로 안·경고 거리 밖 / `excluded` 경로 밖 등 / `unknown` 판단 불가)
-  - `command.level`: `off` / `normal`(일반) / `urgent`(긴급), `command.direction`: 장애물이 있는 위치(`left`/`center`/`right`), 피할 방향이 아님
+  - `command.level`: `off`(해제) / `preview`(예고) / `normal`(일반) / `urgent`(긴급) / `stop`(정지), `command.direction`: 장애물이 있는 위치(`left`/`center`/`right`), 피할 방향이 아님
   - 프레임 해상도(Low/Medium/High)에 맞는 캘리브레이션을 골라 엔진에 넘긴다. 새 연결마다 엔진을 초기화한다
   - 판단 엔진이 꺼져 있으면 `null`
 
@@ -93,8 +94,10 @@ PIPELINE_MODE=stub uvicorn server:app --host 0.0.0.0 --port 8000
 | `DA3_DIR` | `../depth/da3_metric` | `da3_utils.py`와 `calib/`가 있는 폴더 |
 | `DA3_MODEL` | `depth-anything/DA3METRIC-LARGE` | 거리 모델 |
 | `DECISION_ENABLED` | `1` | `0`이면 위험 판단 끔 |
-| `DECISION_NORMAL_M` | `4.0` | 일반 경고 거리 (decision_logic 초기 실험 설정) |
-| `DECISION_URGENT_M` | `2.5` | 긴급 경고 거리 |
+| `DECISION_PREVIEW_M` | `4.0` | 예고 거리(m) |
+| `DECISION_NORMAL_M` | `3.0` | 일반 경고 거리(m) |
+| `DECISION_URGENT_M` | `2.0` | 긴급 경고 거리(m) |
+| `DECISION_STOP_M` | `1.2` | 정지 거리(m) |
 | `DECISION_DISTANCE_KIND` | `z` | `depth_median`의 거리 정의. DA3 깊이 맵은 카메라 정면 방향 거리(Z)라서 `z` |
 | `DECISION_LOGIC_DIR` | `..` (server) | `decision_logic` 폴더가 들어 있는 상위 폴더 |
 | `DA3_PROCESS_RES` | `504` | 거리 모델 입력 긴 변 |

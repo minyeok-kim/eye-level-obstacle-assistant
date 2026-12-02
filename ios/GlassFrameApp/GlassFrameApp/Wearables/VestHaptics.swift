@@ -2,16 +2,21 @@ import CoreBluetooth
 import Foundation
 
 extension Decision {
-  /// 이 거리(m) 이하의 긴급 경고는 "보행 정지"로 보낸다
-  fileprivate static let vestStopDistanceM = 1.2
-
   /// 조끼로 보낼 동작과 유효 시간(ms). 경고가 없거나 판단이 유효하지 않으면 nil.
-  /// 동작: 방향(L·C·R) + 단계(N 일반, U 긴급, S 보행 정지)
+  /// 단계는 서버가 정한다: P 예고, N 일반, U 긴급, S 정지(방향과 상관없이 정면 모터)
   fileprivate var vestCommand: (action: String, validForMs: Int)? {
     guard status == "ok" || status == "held_missing",
-      let command, let level = command.level, level == "normal" || level == "urgent",
-      let direction = command.direction, let validForMs = command.validForMs
+      let command, let level = command.level, let validForMs = command.validForMs
     else { return nil }
+    if level == "stop" { return ("CS", validForMs) }
+    let stage: String
+    switch level {
+    case "preview": stage = "P"
+    case "normal": stage = "N"
+    case "urgent": stage = "U"
+    default: return nil
+    }
+    guard let direction = command.direction else { return nil }
     let side: String
     switch direction {
     case "left": side = "L"
@@ -19,10 +24,7 @@ extension Decision {
     case "right": side = "R"
     default: return nil
     }
-    let distance = target?.distanceM ?? .infinity
-    let shouldStop = level == "urgent" && distance > 0 && distance <= Self.vestStopDistanceM
-    if shouldStop { return (side + "S", validForMs) }
-    return (side + (level == "urgent" ? "U" : "N"), validForMs)
+    return (side + stage, validForMs)
   }
 }
 

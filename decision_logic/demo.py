@@ -16,8 +16,7 @@ def main():
     args = parser.parse_args()
     camera = CameraCalibration.from_json(args.intrinsics) if args.intrinsics else CameraCalibration(
         width=360, height=640, fx=400, fy=400, cx=180, cy=320)
-    config = DecisionConfig(normal_distance_m=4.0, urgent_distance_m=2.5,
-                            distance_kind=args.distance_kind)
+    config = DecisionConfig(distance_kind=args.distance_kind)
     engine = DecisionEngine(config, camera)
     if args.input:
         frames = json.loads(args.input.read_text(encoding="utf-8"))
@@ -31,13 +30,16 @@ def main():
         frames = [
             frame(0, 4.5, [150, 240, 210, 400]),
             frame(1, 3.5, [150, 240, 210, 400]),
-            frame(2, 2.4, [150, 240, 210, 400]),
-            frame(3, 3.5, [220, 240, 260, 400]),
-            frame(4, 3.5, [260, 240, 280, 400]),
+            frame(2, 3.0, [150, 240, 210, 400]),
+            frame(3, 2.0, [220, 240, 260, 400]),
+            frame(4, 1.2, [220, 240, 260, 400]),
+            frame(5, 4.5, [220, 240, 260, 400]),
         ]
     print(json.dumps({"demo_only": True, "config": {
+        "preview_distance_m": config.preview_distance_m,
         "normal_distance_m": config.normal_distance_m,
         "urgent_distance_m": config.urgent_distance_m,
+        "stop_distance_m": config.stop_distance_m,
         "user_width_m": config.user_width_m,
         "side_margin_m": config.side_margin_m,
         "center_half_width_m": config.center_half_width_m,

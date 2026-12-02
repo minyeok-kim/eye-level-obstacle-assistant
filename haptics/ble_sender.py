@@ -18,14 +18,17 @@ STATUS = "6eaca703-a2cb-4d00-bb47-57b827ab6900"
 MAX_VALID_MS = 750
 REFRESH_SECONDS = 0.10
 DECISION_ACTIONS = {
+    ("left", "preview"): "LP",
     ("left", "normal"): "LN",
     ("left", "urgent"): "LU",
+    ("center", "preview"): "CP",
     ("center", "normal"): "CN",
     ("center", "urgent"): "CU",
+    ("right", "preview"): "RP",
     ("right", "normal"): "RN",
     ("right", "urgent"): "RU",
 }
-ACTIONS = (*DECISION_ACTIONS.values(), "OFF")
+ACTIONS = (*DECISION_ACTIONS.values(), "CS", "OFF")
 
 
 def decision_alert(command):
@@ -33,11 +36,13 @@ def decision_alert(command):
     level = command["level"]
     if level == "off":
         return "OFF", 0
-    direction = command["direction"]
-    try:
-        action = DECISION_ACTIONS[direction, level]
-    except KeyError as error:
-        raise ValueError(f"Unknown direction or level: {direction!r}, {level!r}") from error
+    if level == "stop":
+        action = "CS"
+    else:
+        direction = command.get("direction")
+        action = DECISION_ACTIONS.get((direction, level))
+        if action is None:
+            raise ValueError(f"Unknown direction or level: {direction!r}, {level!r}")
     valid_ms = command["valid_for_ms"]
     if type(valid_ms) is not int:
         raise ValueError("valid_for_ms must be an integer")
