@@ -94,10 +94,10 @@ PIPELINE_MODE=stub uvicorn server:app --host 0.0.0.0 --port 8000
 | `DA3_DIR` | `../depth/da3_metric` | `da3_utils.py`와 `calib/`가 있는 폴더 |
 | `DA3_MODEL` | `depth-anything/DA3METRIC-LARGE` | 거리 모델 |
 | `DECISION_ENABLED` | `1` | `0`이면 위험 판단 끔 |
-| `DECISION_PREVIEW_M` | `4.0` | 예고 거리(m) |
+| `DECISION_PREVIEW_M` | `4.0` | 사람의 예고 거리 및 자전거·오토바이의 즉시 정지 거리(m) |
 | `DECISION_NORMAL_M` | `3.0` | 일반 경고 거리(m) |
 | `DECISION_URGENT_M` | `2.0` | 긴급 경고 거리(m) |
-| `DECISION_STOP_M` | `1.2` | 정지 거리(m) |
+| `DECISION_STOP_M` | `1.2` | 사람의 정지 거리(m) |
 | `DECISION_DISTANCE_KIND` | `z` | `depth_median`의 거리 정의. DA3 깊이 맵은 카메라 정면 방향 거리(Z)라서 `z` |
 | `DECISION_LOGIC_DIR` | `..` (server) | `decision_logic` 폴더가 들어 있는 상위 폴더 |
 | `DA3_PROCESS_RES` | `504` | 거리 모델 입력 긴 변 |

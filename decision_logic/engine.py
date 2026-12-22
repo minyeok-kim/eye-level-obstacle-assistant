@@ -7,6 +7,7 @@ import time
 from .camera import CameraCalibration
 
 CLASSES = {0: "person", 1: "bicycle", 3: "motorcycle"}
+TWO_WHEELERS = {1, 3}
 RANK = {"off": 0, "preview": 1, "normal": 2, "urgent": 3, "stop": 4}
 MOTORS = {"left": ("L1", "L2"), "center": ("C1", "C2"), "right": ("R1", "R2")}
 
@@ -32,7 +33,6 @@ class DecisionConfig:
     release_distance_margin_m: float = 0.1
     release_path_margin_m: float = 0.05
     direction_hysteresis_m: float = 0.03
-    target_switch_margin_m: float = 0.2
     missing_hold_s: float = 0.3
     stale_after_s: float = 1.0
     command_valid_for_ms: int = 300
@@ -56,7 +56,7 @@ class DecisionConfig:
             raise ValueError("사용자 폭과 중앙 구간은 양수여야 합니다.")
         nonnegative = (self.side_margin_m, self.release_distance_margin_m,
                        self.release_path_margin_m, self.direction_hysteresis_m,
-                       self.target_switch_margin_m, self.missing_hold_s)
+                       self.missing_hold_s)
         if min(nonnegative) < 0 or self.stale_after_s <= 0 or self.command_valid_for_ms <= 0:
             raise ValueError("폭·여유·시간 설정을 확인하세요.")
         if not integer(self.command_valid_for_ms):
@@ -167,11 +167,14 @@ class DecisionEngine:
                 retained = previous
                 candidates.append(previous)
         if candidates:
-            best = min(candidates, key=lambda c: (-RANK[c.level], c.distance_m, c.track_id if c.track_id is not None else -1))
-            if previous:
-                old = next((c for c in candidates if self._same(c, previous)), None)
-                if old and old.level == best.level and old.distance_m <= best.distance_m+self.config.target_switch_margin_m:
-                    best = old
+            # 자전거·오토바이를 한 그룹으로 우선하고, 같은 그룹에서는 최단 거리만 선택한다.
+            best = min(candidates, key=lambda c: (
+                c.class_id not in TWO_WHEELERS,
+                c.distance_m,
+                c is retained,
+                previous is None or not self._same(c, previous),
+                c.track_id if c.track_id is not None else -1,
+            ))
             self._active = best
             self._holding_missing = best is retained
             if not self._holding_missing:
@@ -246,7 +249,7 @@ class DecisionEngine:
             return reject("outside_path", excluded=True, resolved=is_previous)
 
         previous_level = self._active.level if is_previous else "off"
-        level = self._warning_level(distance, previous_level)
+        level = self._warning_level(cid, distance, previous_level)
         if level == "off":
             detail.update(status="watch", reason="beyond_warning_distance", level=level)
             return detail, None, is_previous
@@ -260,9 +263,11 @@ class DecisionEngine:
                       eye_level_confirmed=d.get("eye_level") is True)
         return detail, candidate, False
 
-    def _warning_level(self, distance, previous_level):
+    def _warning_level(self, class_id, distance, previous_level):
         if distance > self.config.preview_distance_m:
             return "off"
+        if class_id in TWO_WHEELERS:
+            return "stop"
         previous_rank = RANK[previous_level]
         for level, entry in (
             ("stop", self.config.stop_distance_m),

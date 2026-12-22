@@ -31,6 +31,28 @@ class DecisionTests(unittest.TestCase):
     def setUp(self):
         self.engine = DecisionEngine(config(), camera())
 
+    def test_two_wheelers_stop_across_warning_range(self):
+        for cid, name, span, side in ((1, "bicycle", (-0.4, -0.2), "left"),
+                                      (3, "motorcycle", (0.2, 0.4), "right")):
+            engine = DecisionEngine(config(), camera())
+            for i, distance in enumerate((4.01, 4.0, 3.0, 2.0, 1.0, 3.99, 4.01)):
+                obj = detection(distance, class_id=cid, class_name=name, xspan=span)
+                out = engine.update(frame(i, obj), now=i/10)
+                cmd = out["command"]
+                if distance > 4:
+                    self.assertEqual(cmd["level"], "off")
+                else:
+                    self.assertEqual(out["target"]["direction"], side)
+                    self.assertEqual(cmd["level"], "stop")
+                    self.assertEqual(cmd["motors"], ["C1", "C2"])
+
+    def test_only_in_path_bicycle_overrides_urgent_person(self):
+        person = detection(1.5)
+        for i, (span, expected) in enumerate([((0.6, 0.8), "urgent"), ((0.2, 0.4), "stop")]):
+            bike = detection(4, tid=18, class_id=1, class_name="bicycle", xspan=span)
+            out = self.engine.update(frame(i, person, bike), now=i/10)
+            self.assertEqual(out["command"]["level"], expected)
+
     def test_first_frame_close_object_stops_without_speed_or_id(self):
         obj = detection(1.0, xspan=(0.2, 0.4))
         del obj["track_id"]
@@ -120,10 +142,22 @@ class DecisionTests(unittest.TestCase):
         out = self.engine.update(frame(1, detection(2.4, tid=1), detection(2, tid=2)), now=0.1)
         self.assertEqual(out["target"]["track_id"], 2)
 
-    def test_existing_target_is_retained_for_nearly_equal_distances(self):
+    def test_nearest_person_wins_even_for_small_distance_difference(self):
         self.engine.update(frame(0, detection(3, tid=2)), now=0)
         out = self.engine.update(frame(1, detection(2.9, tid=1), detection(3, tid=2)), now=0.1)
-        self.assertEqual(out["target"]["track_id"], 2)
+        self.assertEqual(out["target"]["track_id"], 1)
+
+    def test_nearest_two_wheeler_preempts_even_stopping_person(self):
+        person = detection(1, tid=1)
+        self.engine.update(frame(0, person), now=0)
+        for i, (b, m, expected) in enumerate([(4, 3.9, 3), (3.8, 3.9, 2),
+                                               (3.8, 3.7, 3), (4.1, 4.1, 1)], 1):
+            bike = detection(b, tid=2, class_id=1, class_name="bicycle")
+            moto = detection(m, tid=3, class_id=3, class_name="motorcycle")
+            out = self.engine.update(frame(i, person, bike, moto), now=i/10)
+            self.assertEqual(out["target"]["track_id"], expected)
+            self.assertEqual(out["command"]["level"], "stop")
+            self.assertEqual(out["command"]["motors"], ["C1", "C2"])
 
     def test_duplicate_and_old_frames_do_not_refresh_input_deadline(self):
         self.engine.update(frame(2, detection()), now=0)
