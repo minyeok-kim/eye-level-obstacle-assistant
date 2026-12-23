@@ -29,7 +29,7 @@ class DecisionPublisher:
         command = result["command"]
         packet = {
             "sent_at_ms": now_ms(),
-            "command": {key: command[key] for key in ("direction", "level", "valid_for_ms")},
+            "command": {key: command.get(key) for key in ("direction", "motor_direction", "level", "valid_for_ms")},
         }
         try:
             if self.writer is None or self.reader.at_eof():

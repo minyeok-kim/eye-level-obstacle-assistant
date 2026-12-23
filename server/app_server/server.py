@@ -100,6 +100,7 @@ def handle_frame(pipeline, data: bytes, t_recv: float, decider=None) -> str:
                 "bbox": [round(v, 1) for v in d["bbox"]],
                 "bbox_area": round(max(0.0, x2 - x1) * max(0.0, y2 - y1)),
                 "depth_median": None if depth is None else round(depth, 2),
+                "depth_fresh": d.get("depth_fresh", True),
             }
         )
     post_ms = (time.perf_counter() - t_post) * 1000
@@ -108,7 +109,7 @@ def handle_frame(pipeline, data: bytes, t_recv: float, decider=None) -> str:
     decision, decision_ms = None, None
     if decider is not None:
         try:
-            decision, decision_ms = decider.decide(frame_id, result.width, result.height, detections)
+            decision, decision_ms = decider.decide(frame_id, result.width, result.height, detections, captured_at_ms)
         except Exception as e:  # 판단 오류가 나도 탐지·거리 결과는 보낸다
             log.exception("프레임 %s 판단 실패", frame_id)
             decision = {"status": "error", "reason": f"{type(e).__name__}: {e}", "target": None, "objects": [],

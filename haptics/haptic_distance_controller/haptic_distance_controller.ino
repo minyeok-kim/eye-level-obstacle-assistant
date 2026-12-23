@@ -110,13 +110,14 @@ constexpr bool insideStage(uint32_t distanceCm, uint32_t entryCm, Stage stage, S
   return distanceCm <= entryCm + releaseMargin;
 }
 
-constexpr Cue cueAt(Direction direction, uint32_t distanceCm, Stage previousStage) {
+constexpr Cue cueAt(Direction direction, uint32_t distanceCm, Stage previousStage,
+                    bool explicitStage = false) {
   const uint8_t mask = directionMask(direction);
   if (!mask || distanceCm == 0 || distanceCm > kPreviewCm) {
     return {};
   }
   if (insideStage(distanceCm, kStopCm, Stage::Stop, previousStage)) {
-    return {Stage::Stop, kCenterMask, kStopStrength, 0};
+    return {Stage::Stop, explicitStage ? mask : kCenterMask, kStopStrength, 0};
   }
   if (insideStage(distanceCm, kUrgentCm, Stage::Urgent, previousStage)) {
     return {Stage::Urgent, mask, kUrgentStrength, kUrgentPairMs + kUrgentBetweenPairsMs};
@@ -155,6 +156,9 @@ static_assert(cueAt(Direction::Right, 120, Stage::Off).mask == 0x0C);
 static_assert(pulseMask(cueAt(Direction::Left, 200, Stage::Off), 100) == 0);
 static_assert(pulseMask(cueAt(Direction::Left, 200, Stage::Off), 200) == 0x30);
 static_assert(pulseMask(cueAt(Direction::Left, 120, Stage::Off), 10000) == 0x0C);
+static_assert(pulseMask(cueAt(Direction::Left, 120, Stage::Off, true), 10000) == 0x30);
+static_assert(pulseMask(cueAt(Direction::Center, 120, Stage::Off, true), 10000) == 0x0C);
+static_assert(pulseMask(cueAt(Direction::Right, 120, Stage::Off, true), 10000) == 0x03);
 
 Direction parseDirection(char letter) {
   switch (letter) {
@@ -315,7 +319,7 @@ void acceptDistance(Direction direction, uint32_t distanceCm, uint32_t receivedM
   const bool expired = receivedMs - leaseStartMs >= leaseMs;
   const Stage previousStage = useReleaseMargin && direction == activeDirection && !expired
                                   ? activeCue.stage : Stage::Off;
-  const Cue cue = cueAt(direction, distanceCm, previousStage);
+  const Cue cue = cueAt(direction, distanceCm, previousStage, !useReleaseMargin);
   if (cue.stage != activeCue.stage || cue.mask != activeCue.mask || expired) {
     cycleStartMs = receivedMs;
   }

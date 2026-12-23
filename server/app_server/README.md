@@ -97,7 +97,7 @@ PIPELINE_MODE=stub uvicorn server:app --host 0.0.0.0 --port 8000
 | `DECISION_PREVIEW_M` | `4.0` | 사람의 예고 거리 및 자전거·오토바이의 즉시 정지 거리(m) |
 | `DECISION_NORMAL_M` | `3.0` | 일반 경고 거리(m) |
 | `DECISION_URGENT_M` | `2.0` | 긴급 경고 거리(m) |
-| `DECISION_STOP_M` | `1.2` | 사람의 정지 거리(m) |
+| `DECISION_STOP_M` | `1.2` | 사람의 중앙 연속 진동 및 2초간 상대 위치가 안정된 자전거·오토바이의 방향별 연속 진동 거리(m) |
 | `DECISION_DISTANCE_KIND` | `z` | `depth_median`의 거리 정의. DA3 깊이 맵은 카메라 정면 방향 거리(Z)라서 `z` |
 | `DECISION_LOGIC_DIR` | `..` (server) | `decision_logic` 폴더가 들어 있는 상위 폴더 |
 | `DA3_PROCESS_RES` | `504` | 거리 모델 입력 긴 변 |

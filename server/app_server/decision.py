@@ -79,12 +79,14 @@ class Decider:
         self._session += 1
         self.engine.reset(f"conn{self._session}")
 
-    def decide(self, frame_id, width, height, detections):
+    def decide(self, frame_id, width, height, detections, captured_at_ms=None):
         """(판단 결과 dict, 걸린 시간 ms). 해상도에 맞는 보정을 엔진에 끼운 뒤 그대로 실행한다."""
         t0 = time.perf_counter()
         self.engine.camera = self.cameras.get((width, height))  # 없으면 엔진이 '보정 필요'로 처리
-        result = self.engine.update(
-            {"frame_id": frame_id, "detections": detections}, image_size=(width, height), now=time.monotonic())
+        frame = {"frame_id": frame_id, "detections": detections}
+        if captured_at_ms is not None:
+            frame["timestamp_ms"] = captured_at_ms
+        result = self.engine.update(frame, image_size=(width, height), now=time.monotonic())
         return result, (time.perf_counter() - t0) * 1000
 
     def info(self):
