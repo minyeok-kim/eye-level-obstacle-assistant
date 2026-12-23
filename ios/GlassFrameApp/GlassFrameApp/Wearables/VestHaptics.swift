@@ -12,11 +12,18 @@ struct ServerHapticDecision: Decodable, Sendable {
 
 struct ServerHapticCommand: Decodable, Sendable {
   let direction: String?
+  let motorDirection: String?
   let level: String
   let validForMs: Int
 
   var vestAction: String? {
-    if level == "stop" { return "CS" }
+    if level == "stop" {
+      switch motorDirection {
+      case "left": return "LS"
+      case "right": return "RS"
+      default: return "CS"
+      }
+    }
     let stage: String
     switch level {
     case "preview": stage = "P"

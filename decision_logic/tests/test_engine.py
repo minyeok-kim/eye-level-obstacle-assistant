@@ -31,6 +31,57 @@ class DecisionTests(unittest.TestCase):
     def setUp(self):
         self.engine = DecisionEngine(config(), camera())
 
+    def test_stationary_after_two_seconds_all_stages_and_sides(self):
+        for cid, name, x, side, pair in [(1, "bicycle", -.3, "left", ["L1","L2"]),
+                                         (3, "motorcycle", .3, "right", ["R1","R2"]),
+                                         (1, "bicycle", 0, "center", ["C1","C2"])]:
+            for z, expected in [(4, "preview"), (3, "normal"), (2, "urgent"),
+                                (1.25, "urgent"), (1.2, "stop")]:
+                with self.subTest(name=name, z=z, side=side):
+                    self.engine = DecisionEngine(config(), camera())
+                    obj = detection(z, class_id=cid, class_name=name, xspan=(x-.05,x+.05))
+                    for i, ms in enumerate([0, 500, 1000, 1500, 1999, 2000]):
+                        out = self.engine.update(frame(i, obj, timestamp_ms=ms), now=i*.1)
+                        cmd = out["command"]
+                        self.assertEqual(cmd["level"], expected if ms == 2000 else "stop")
+                        self.assertEqual(cmd["motors"], pair if ms == 2000 else ["C1","C2"])
+                        self.assertEqual(cmd["motor_direction"], side if ms == 2000 else "center")
+                    self.assertTrue(out["target"]["stationary_estimated"])
+                    self.assertEqual(out["objects"][0]["level"], expected)
+                    if side != "center":
+                        self.assertTrue(cmd["changed"])
+
+    def test_motion_or_track_switch_requires_new_observation(self):
+        def bike(z=3, x=.3, tid=7):
+            return detection(z, class_id=1, class_name="bicycle", xspan=(x-.05,x+.05), tid=tid)
+        for changed in (bike(2.75), bike(x=-.3), bike(tid=8)):
+            self.engine = DecisionEngine(config(), camera())
+            for i in range(5):
+                out = self.engine.update(frame(i, bike()), now=i*.5)
+            self.assertEqual(out["command"]["level"], "normal")
+            out = self.engine.update(frame(5, changed), now=2.1)
+            self.assertEqual(out["command"]["motors"], ["C1", "C2"])
+            self.assertFalse(out["target"]["stationary_estimated"])
+
+    def test_missing_cached_or_untracked_samples_do_not_confirm(self):
+        obj = detection(3, class_id=3, class_name="motorcycle")
+        for kind in ("missing", "cached", "untracked", "gap", "drift"):
+            self.engine = DecisionEngine(config(), camera())
+            for i in range(9):
+                if kind == "gap" and 2 <= i <= 4:
+                    continue
+                d = dict(obj)
+                if kind == "cached" and i > 0:
+                    d["depth_fresh"] = False
+                if kind == "untracked":
+                    d["track_id"] = None
+                if kind == "drift":
+                    d["depth_median"] -= .04*i
+                objects = [] if kind == "missing" and i == 5 else [d]
+                out = self.engine.update(frame(i, *objects), now=i*.25)
+            self.assertEqual(out["command"]["level"], "stop", kind)
+            self.assertFalse(out["target"]["stationary_estimated"], kind)
+
     def test_two_wheelers_stop_across_warning_range(self):
         for cid, name, span, side in ((1, "bicycle", (-0.4, -0.2), "left"),
                                       (3, "motorcycle", (0.2, 0.4), "right")):

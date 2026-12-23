@@ -28,7 +28,7 @@ DECISION_ACTIONS = {
     ("right", "normal"): "RN",
     ("right", "urgent"): "RU",
 }
-ACTIONS = (*DECISION_ACTIONS.values(), "CS", "OFF")
+ACTIONS = (*DECISION_ACTIONS.values(), "LS", "CS", "RS", "OFF")
 
 
 def decision_alert(command):
@@ -37,7 +37,7 @@ def decision_alert(command):
     if level == "off":
         return "OFF", 0
     if level == "stop":
-        action = "CS"
+        action = {"left": "LS", "right": "RS"}.get(command.get("motor_direction"), "CS")
     else:
         direction = command.get("direction")
         action = DECISION_ACTIONS.get((direction, level))

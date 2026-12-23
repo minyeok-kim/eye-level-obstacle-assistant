@@ -1,6 +1,7 @@
 """현재 거리 + 진행 경로 겹침으로 논리 진동 명령 생성. 속도/TTC/실제 BLE 없음."""
 
-from dataclasses import dataclass, asdict
+from collections import deque
+from dataclasses import dataclass, asdict, replace
 import math
 import time
 
@@ -8,6 +9,9 @@ from .camera import CameraCalibration
 
 CLASSES = {0: "person", 1: "bicycle", 3: "motorcycle"}
 TWO_WHEELERS = {1, 3}
+STABLE_MS = 2000
+MAX_SAMPLE_GAP_MS = 500
+STABLE_SPAN_M = 0.20
 RANK = {"off": 0, "preview": 1, "normal": 2, "urgent": 3, "stop": 4}
 MOTORS = {"left": ("L1", "L2"), "center": ("C1", "C2"), "right": ("R1", "R2")}
 
@@ -78,6 +82,7 @@ class Candidate:
     direction: str
     frame_id: int
     reason: str
+    stationary_estimated: bool = False
 
 
 class DecisionEngine:
@@ -93,6 +98,7 @@ class DecisionEngine:
         self._last_now = None
         self._command_seq = 0
         self._last_pattern = (None, "off")
+        self._samples = deque()
         self._objects = []
 
     def reset(self, session_id="local"):
@@ -102,6 +108,7 @@ class DecisionEngine:
         self.session_id = session_id
         self.last_frame_id = None
         self._last_good_at = self._last_seen_at = None
+        self._samples.clear()
         self._active = None
         self._holding_missing = False
         self._objects = []
@@ -149,6 +156,7 @@ class DecisionEngine:
         ids = [d.get("track_id") for d in detections if isinstance(d, dict) and integer(d.get("track_id"))]
         duplicates = {tid for tid in ids if ids.count(tid) > 1}
         candidates = []
+        details = {}
         resolved_active = False
         for index, detection in enumerate(detections):
             detail, candidate, resolved = self._assess(detection, fid, width, height, duplicates)
@@ -157,6 +165,7 @@ class DecisionEngine:
             resolved_active = resolved_active or resolved
             if candidate is not None:
                 candidates.append(candidate)
+                details[candidate] = detail
 
         # 유효한 관측에 의한 해제와 미검출·거리 불명을 구분한다.
         previous = self._active
@@ -175,14 +184,24 @@ class DecisionEngine:
                 previous is None or not self._same(c, previous),
                 c.track_id if c.track_id is not None else -1,
             ))
-            self._active = best
             self._holding_missing = best is retained
+            if best.class_id in TWO_WHEELERS and best is not retained:
+                detail = details[best]
+                fresh = detections[detail["index"]].get("depth_fresh", True)
+                best = self._observe(best, frame.get("timestamp_ms", round(now*1000)), fresh)
+                detail.update(level=best.level, reason=best.reason, stationary_estimated=best.stationary_estimated)
+            else:
+                self._samples.clear()
+                if best.class_id in TWO_WHEELERS:
+                    best = replace(best, level="stop", stationary_estimated=False, reason="observation_lost")
+            self._active = best
             if not self._holding_missing:
                 self._last_seen_at = now
             return self._emit(now, "held_missing" if self._holding_missing else "ok",
                               "target_unavailable_hold" if self._holding_missing else best.reason)
 
         had_active = previous is not None
+        self._samples.clear()
         self._active = None
         self._holding_missing = False
         invalid = any(d["status"] == "unknown" for d in self._objects)
@@ -263,11 +282,42 @@ class DecisionEngine:
                       eye_level_confirmed=d.get("eye_level") is True)
         return detail, candidate, False
 
+    def _observe(self, target, ms, fresh):
+        # 선택된 동일 객체의 실측값만 누적한다. 사용자 기준 상대 위치의 안정성이다.
+        samples = self._samples
+        old = self._active
+        if old is None or not self._same(old, target):
+            samples.clear()
+            old = None
+        if target.track_id is None or not integer(ms):
+            samples.clear()
+            return target
+        if samples and not 0 < ms - samples[-1][0] <= MAX_SAMPLE_GAP_MS:
+            samples.clear()
+        if fresh is True:
+            x = (target.lateral_min_m + target.lateral_max_m) / 2
+            samples.append((ms, target.distance_m, x))
+        # 시작 경계를 포함하는 가장 짧은 2초 이상 구간을 사용한다.
+        while len(samples) > 1 and samples[-1][0] - samples[1][0] >= STABLE_MS:
+            samples.popleft()
+        if not samples or samples[-1][0] - samples[0][0] < STABLE_MS:
+            return target
+        for axis in (1, 2):
+            values = [s[axis] for s in samples]
+            if max(values) - min(values) > STABLE_SPAN_M + 1e-9:
+                return target
+        previous = old.level if old and old.stationary_estimated else "off"
+        return replace(target, stationary_estimated=True, reason="relative_position_stable",
+                       level=self._distance_level(target.distance_m, previous))
+
     def _warning_level(self, class_id, distance, previous_level):
         if distance > self.config.preview_distance_m:
             return "off"
         if class_id in TWO_WHEELERS:
             return "stop"
+        return self._distance_level(distance, previous_level)
+
+    def _distance_level(self, distance, previous_level):
         previous_rank = RANK[previous_level]
         for level, entry in (
             ("stop", self.config.stop_distance_m),
@@ -292,6 +342,7 @@ class DecisionEngine:
         return None
 
     def _error(self, now, reason):
+        self._samples.clear()
         if self._active is not None:
             self._holding_missing = True
         self._expire(now)
@@ -309,7 +360,8 @@ class DecisionEngine:
     def _emit(self, now, status, reason):
         target = self._active
         direction, level = (target.direction, target.level) if target else (None, "off")
-        pattern = (direction, level)
+        motor_direction = "center" if level == "stop" and not target.stationary_estimated else direction
+        pattern = (motor_direction, level)
         changed = pattern != self._last_pattern
         self._last_pattern = pattern
         self._command_seq += 1
@@ -318,7 +370,6 @@ class DecisionEngine:
             lease = min(lease, max(0, int((self.config.stale_after_s-(now-self._last_good_at))*1000)))
         if target and self._holding_missing and self._last_seen_at is not None:
             lease = min(lease, max(0, int((self.config.missing_hold_s-(now-self._last_seen_at))*1000)))
-        motor_direction = "center" if level == "stop" else direction
         motors = list(MOTORS[motor_direction]) if target else []
         return {
             "session_id": self.session_id,
@@ -332,6 +383,7 @@ class DecisionEngine:
                 "source_frame_id": target.frame_id if target else self.last_frame_id,
                 "target_track_id": target.track_id if target else None,
                 "direction": direction, "level": level, "motors": motors,
+                "motor_direction": motor_direction,
                 "changed": changed, "valid_for_ms": lease,
             },
         }

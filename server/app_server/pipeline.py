@@ -278,6 +278,7 @@ class RealPipeline:
                 # 거리를 계산하지 않은 프레임: 같은 ID의 직전 값을 쓴다
                 for d in res.detections:
                     d["depth_median"] = self._depth_cache.get(d["track_id"])
+                    d["depth_fresh"] = False
         return res
 
 
